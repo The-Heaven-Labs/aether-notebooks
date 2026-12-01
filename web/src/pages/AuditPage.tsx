@@ -417,6 +417,18 @@ function AuditRow({ entry }: { entry: AuditEntry }) {
       </td>
       <td style={styles.td} title={entry.user_id}>
         <span>{entry.user_email || entry.user_id || '—'}</span>
+        {entry.metadata?.actor === 'agent' ? (
+          <span
+            style={styles.actorBadge}
+            title={`Performed by the ${entry.metadata.agent_name ? String(entry.metadata.agent_name) : 'agent'} agent on this user’s behalf`}
+          >
+            via {entry.metadata.agent_name ? String(entry.metadata.agent_name) : 'agent'}
+          </span>
+        ) : entry.metadata?.actor === 'mcp' ? (
+          <span style={styles.actorBadge} title="Performed through the MCP endpoint by an external client">
+            via MCP
+          </span>
+        ) : null}
         {entry.metadata?.ip ? (
           <span style={styles.resourceSub}> · {String(entry.metadata.ip)}</span>
         ) : null}
@@ -455,6 +467,21 @@ function SortHeader({ label, col, sortCol, sortDir, onSort }: { label: string; c
 }
 
 const styles: Record<string, React.CSSProperties> = {
+  actorBadge: {
+    marginLeft: 6,
+    fontSize: 9,
+    fontFamily: 'var(--font-mono)',
+    fontWeight: 700,
+    letterSpacing: '0.05em',
+    textTransform: 'uppercase' as const,
+    color: 'var(--accent)',
+    background: 'var(--accent-light)',
+    border: '1px solid var(--accent)',
+    borderRadius: 3,
+    padding: '0 4px',
+    verticalAlign: 'middle',
+    whiteSpace: 'nowrap' as const,
+  },
   content: {
     maxWidth: 1280,
     margin: '0 auto',

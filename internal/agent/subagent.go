@@ -32,6 +32,15 @@ type SubagentTaskConfig struct {
 	AgentID *string
 }
 
+// auditIdentity resolves the agent behind a session so subagent tool calls are
+// attributed to it in the audit log (#311).
+func (e *Engine) auditIdentity(ctx context.Context, sessionID string) (agentID, agentName string) {
+	_ = e.pool.QueryRow(ctx,
+		`SELECT a.id, a.name FROM agent_sessions s JOIN agents a ON a.id = s.agent_id WHERE s.id = $1`,
+		sessionID).Scan(&agentID, &agentName)
+	return agentID, agentName
+}
+
 func (e *Engine) SpawnSubagents(ctx context.Context, parentSessionID string, tasks []SubagentTaskConfig, masterKey []byte, onUpdate func([]SubagentResult)) error {
 	var parentUserID, parentAgentID string
 	err := e.pool.QueryRow(ctx, `SELECT user_id, agent_id FROM agent_sessions WHERE id = $1`, parentSessionID).Scan(&parentUserID, &parentAgentID)
@@ -83,6 +92,7 @@ func (e *Engine) runSubagent(ctx context.Context, parentSessionID string, task S
 	// Subagents act as the parent user: carry the parent's real org role (not a
 	// hardcoded one) so the shared ACL resolver authorizes them the same way.
 	parentOrgRole := e.orgRoleForUser(ctx, parentOrgID, parentUserID)
+	agentID, agentName := e.auditIdentity(ctx, parentSessionID)
 
 	messages := []ChatMessage{
 		{Role: "user", Content: task.Goal},
@@ -132,6 +142,9 @@ func (e *Engine) runSubagent(ctx context.Context, parentSessionID string, task S
 				OrgRole:                 parentOrgRole,
 				NotebookID:              taskID,
 				SessionID:               parentSessionID,
+				Actor:                   "agent",
+				AgentID:                 agentID,
+				AgentName:               agentName,
 				DB:                      e.pool,
 				BaseURL:                 e.linkBase(),
 				MasterKey:               masterKey,
@@ -368,6 +381,7 @@ func (e *Engine) runSubagentLoop(ctx context.Context, parentSessionID string, ta
 		{Role: "user", Content: userContent},
 	}
 	saveMsg("user", goal, "", nil, "", 0)
+	agentID, agentName := e.auditIdentity(ctx, parentSessionID)
 
 	for turn := 0; turn < maxTurns; turn++ {
 		if subagentLLM == nil {
@@ -437,6 +451,9 @@ func (e *Engine) runSubagentLoop(ctx context.Context, parentSessionID string, ta
 				OrgRole:                 parentOrgRole,
 				NotebookID:              taskID,
 				SessionID:               parentSessionID,
+				Actor:                   "agent",
+				AgentID:                 agentID,
+				AgentName:               agentName,
 				DB:                      e.pool,
 				BaseURL:                 e.linkBase(),
 				MasterKey:               masterKey,

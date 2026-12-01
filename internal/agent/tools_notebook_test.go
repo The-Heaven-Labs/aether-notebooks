@@ -2071,3 +2071,43 @@ func TestAgentDeleteCellSpawnsAutoSnapshot(t *testing.T) {
 
 	waitForAutoSnapshot(t, db.Pool, nbID)
 }
+
+// #311: agent-originated audit entries must say an agent did it, which agent,
+// and on whose behalf, instead of looking like a plain user action.
+func TestAuditLogMarksAgentActorAndName(t *testing.T) {
+	db := setupTestDB(t)
+	orgID, userID := createTestOrgAndUser(t, db.Pool)
+
+	ctx := &agent.ToolContext{
+		Context:   context.Background(),
+		UserID:    userID,
+		OrgID:     orgID,
+		DB:        db.Pool,
+		SessionID: "session-1",
+		Actor:     "agent",
+		AgentID:   "agent-1",
+		AgentName: "Analyst",
+	}
+	if err := ctx.AuditLog("notebook.create", "notebook", uuid.New().String()); err != nil {
+		t.Fatalf("audit log: %v", err)
+	}
+
+	var raw []byte
+	if err := db.Pool.QueryRow(context.Background(),
+		`SELECT metadata FROM audit_logs WHERE org_id = $1 ORDER BY id DESC LIMIT 1`, orgID).Scan(&raw); err != nil {
+		t.Fatalf("read audit metadata: %v", err)
+	}
+	var metadata map[string]any
+	if err := json.Unmarshal(raw, &metadata); err != nil {
+		t.Fatalf("decode metadata: %v", err)
+	}
+	if metadata["actor"] != "agent" {
+		t.Fatalf("expected actor=agent, got %v", metadata["actor"])
+	}
+	if metadata["agent_id"] != "agent-1" || metadata["agent_name"] != "Analyst" {
+		t.Fatalf("expected the agent identity in metadata, got %v", metadata)
+	}
+	if metadata["on_behalf_of_user_id"] != userID {
+		t.Fatalf("expected on_behalf_of_user_id=%s, got %v", userID, metadata["on_behalf_of_user_id"])
+	}
+}

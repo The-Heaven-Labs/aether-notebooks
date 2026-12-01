@@ -45,7 +45,14 @@ type ToolContext struct {
 	OrgRole    string
 	NotebookID string
 	SessionID  string
-	DB         *pgxpool.Pool
+	// Actor labels who is driving the tool call for audit purposes:
+	// "agent" for the in-app engine (AgentID/AgentName identify it) or "mcp"
+	// for an external MCP client acting as the user. Empty means the caller
+	// is the user themselves (HTTP handlers write their own audit entries).
+	Actor     string
+	AgentID   string
+	AgentName string
+	DB        *pgxpool.Pool
 	// BaseURL is the public/frontend base for user-facing links (e.g.
 	// review_dashboard's view/preview links). Empty for bare contexts; tools
 	// fall back to relative paths.
@@ -295,6 +302,18 @@ func (tc *ToolContext) AuditLogWithMetadata(action, resourceType, resourceID str
 		metadata[k] = v
 	}
 	metadata["agent_session_id"] = tc.SessionID
+	if tc.Actor != "" {
+		metadata["actor"] = tc.Actor
+		if tc.AgentID != "" {
+			metadata["agent_id"] = tc.AgentID
+		}
+		if tc.AgentName != "" {
+			metadata["agent_name"] = tc.AgentName
+		}
+		if tc.UserID != "" {
+			metadata["on_behalf_of_user_id"] = tc.UserID
+		}
+	}
 	payload, err := json.Marshal(metadata)
 	if err != nil {
 		return fmt.Errorf("marshal audit metadata: %w", err)

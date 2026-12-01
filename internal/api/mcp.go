@@ -391,6 +391,7 @@ func (s *Server) mcpToolContext(claims *auth.Claims, r *http.Request) *agent.Too
 		UserID:    claims.UserID,
 		OrgID:     claims.OrgID,
 		OrgRole:   claims.Role,
+		Actor:     "mcp",
 		DB:        s.db.Pool,
 		MasterKey: s.masterKey,
 		BroadcastFunc: func(notebookID string, msg interface{}) {
