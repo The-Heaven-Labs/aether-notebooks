@@ -572,3 +572,72 @@ func TestSyncSSOGroups_AdoptsManualGroup(t *testing.T) {
 		orgID, userID).Scan(&n))
 	assert.Equal(t, 1, n, "repeat sync must not re-emit adoption")
 }
+
+// #312: members pushed in by an IdP are tagged "sso" and are the only ones a
+// later sync may remove; admin-added memberships inside the same org survive.
+func TestSyncSSOGroups_TagsSSOMembersAndKeepsManualOnRemoval(t *testing.T) {
+	s := setupTestServer(t)
+	ctx := context.Background()
+
+	slug := fmt.Sprintf("source-org-%d", time.Now().UnixNano())
+	var orgID string
+	require.NoError(t, s.DB().Pool.QueryRow(ctx,
+		`INSERT INTO orgs (name, slug) VALUES ($1, $2) RETURNING id`, slug, slug).Scan(&orgID))
+
+	var userID string
+	require.NoError(t, s.DB().Pool.QueryRow(ctx,
+		`INSERT INTO users (email, name) VALUES ($1, $2) RETURNING id`,
+		fmt.Sprintf("source-%d@test.com", time.Now().UnixNano()), "Source").Scan(&userID))
+	_, err := s.DB().Pool.Exec(ctx,
+		`INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'admin')`, orgID, userID)
+	require.NoError(t, err)
+
+	var manualGroupID string
+	require.NoError(t, s.DB().Pool.QueryRow(ctx,
+		`INSERT INTO groups (org_id, name) VALUES ($1, 'manual-only') RETURNING id`, orgID).Scan(&manualGroupID))
+	_, err = s.DB().Pool.Exec(ctx,
+		`INSERT INTO group_members (group_id, user_id) VALUES ($1, $2)`, manualGroupID, userID)
+	require.NoError(t, err)
+
+	provider, err := sso.CreateProvider(ctx, s.DB().Pool, testMasterKey, sso.Provider{
+		Scope:           "org",
+		OrgID:           &orgID,
+		Name:            "source-test",
+		ProviderType:    "oidc",
+		ClientID:        "test-client",
+		ClientSecret:    "test-secret",
+		DiscoveryURL:    "https://example.com/.well-known/openid-configuration",
+		AllowedDomains:  []string{},
+		Scopes:          []string{},
+		Enabled:         true,
+		AutoSyncGroups:  true,
+		SyncEmptyGroups: true,
+	})
+	require.NoError(t, err)
+	logger := audit.NewLogger(s.DB())
+
+	api.SyncSSOGroups(ctx, s.DB().Pool, logger, provider, orgID, userID, []string{"engineering"})
+
+	sourceOf := func(groupName string) (string, error) {
+		var source string
+		err := s.DB().Pool.QueryRow(ctx,
+			`SELECT gm.source FROM group_members gm
+			 JOIN groups g ON g.id = gm.group_id
+			 WHERE g.org_id = $1 AND g.name = $2 AND gm.user_id = $3`,
+			orgID, groupName, userID).Scan(&source)
+		return source, err
+	}
+	source, err := sourceOf("engineering")
+	require.NoError(t, err)
+	assert.Equal(t, "sso", source, "IdP-pushed membership must be tagged sso")
+
+	// An empty IdP group list (authoritative here) removes the SSO membership
+	// but never the admin-added one.
+	api.SyncSSOGroups(ctx, s.DB().Pool, logger, provider, orgID, userID, []string{})
+
+	_, err = sourceOf("engineering")
+	assert.Error(t, err, "stale SSO membership should be removed")
+	source, err = sourceOf("manual-only")
+	require.NoError(t, err)
+	assert.Equal(t, "manual", source, "manual membership must survive an IdP removal")
+}

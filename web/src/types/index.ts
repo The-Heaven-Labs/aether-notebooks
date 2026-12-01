@@ -570,6 +570,8 @@ export interface GroupMember {
   user_id: string
   email: string
   name: string
+  /** How the membership was created: admin action, IdP sync, or system. */
+  source?: 'manual' | 'sso' | 'system'
 }
 
 export interface PendingGroupMember {
