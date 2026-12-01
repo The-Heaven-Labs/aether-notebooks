@@ -66,7 +66,7 @@ func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
 		`SELECT gm.user_id, g.id, COALESCE(NULLIF(g.display_name, ''), g.name)
 		 FROM group_members gm
 		 JOIN groups g ON g.id = gm.group_id
-		 WHERE g.org_id = $1
+		 WHERE g.org_id = $1 AND g.source <> 'system'
 		 ORDER BY g.name`,
 		claims.OrgID,
 	)

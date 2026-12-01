@@ -169,6 +169,12 @@ describe('Empty state', () => {
 // ── Context menu (T2.6) ───────────────────────────────────────────────────────
 
 describe('Context menu (T2.6)', () => {
+  // #315: a signed-in user is redirected to their home folder; these tests
+  // exercise the root listing, so keep the home query empty.
+  beforeEach(() => {
+    server.use(http.get('/api/v1/home', () => HttpResponse.json([])))
+  })
+
   test('⋯ button opens context menu with Rename, Move to…, Permissions, Delete items', async () => {
     renderWithProviders(<HomePage />)
     await screen.findAllByText("Alice's Home")
@@ -280,6 +286,10 @@ describe('New Dashboard (T2.9)', () => {
 // ── Permissions panel (T7.1) ──────────────────────────────────────────────────
 
 describe('Permissions panel (T7.1)', () => {
+  beforeEach(() => {
+    server.use(http.get('/api/v1/home', () => HttpResponse.json([])))
+  })
+
   test('clicking Permissions in context menu opens PermissionsPanel', async () => {
     renderWithProviders(<HomePage />)
     await screen.findAllByText("Alice's Home")
