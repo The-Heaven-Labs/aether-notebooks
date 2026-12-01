@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useId } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../api/client'
 import { AppShell } from '../components/AppShell'
+import { NumberInput } from '../components/NumberInput'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Pagination } from '../components/Pagination'
 import { DebugClaimsPanel } from '../components/SSODebugClaimsPanel'
@@ -431,11 +432,11 @@ function AuditS3ConfigTab() {
       <div style={{ display: 'flex', gap: 12, ...rowStyle } as React.CSSProperties}>
         <div style={{ flex: 1 }}>
           <label style={lStyle}>Batch Size</label>
-          <input style={iStyle} type="number" value={batchSize} onChange={e => setBatchSize(parseInt(e.target.value) || 100)} min={1} />
+          <NumberInput style={iStyle} value={batchSize} onValueChange={v => setBatchSize(v ?? 100)} min={1} />
         </div>
         <div style={{ flex: 1 }}>
           <label style={lStyle}>Flush Interval (seconds)</label>
-          <input style={iStyle} type="number" value={flushIntervalSecs} onChange={e => setFlushIntervalSecs(parseInt(e.target.value) || 60)} min={1} />
+          <NumberInput style={iStyle} value={flushIntervalSecs} onValueChange={v => setFlushIntervalSecs(v ?? 60)} min={1} />
         </div>
       </div>
 

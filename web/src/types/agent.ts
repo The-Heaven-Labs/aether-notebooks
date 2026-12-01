@@ -15,6 +15,8 @@ export interface Agent {
   mcp_servers: MCPServerOrg[]
   folder_id?: string
   max_turns?: number
+  /** Per-agent default reasoning effort; a per-chat choice overrides it. */
+  reasoning_effort?: string
   max_subagents?: number
   max_subagent_turns?: number
   model_config_params?: Record<string, unknown>

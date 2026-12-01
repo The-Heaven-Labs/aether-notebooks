@@ -474,8 +474,8 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 	var systemPrompt string
 	var skillIDs []byte
 	var toolIDs []byte
-	err = e.pool.QueryRow(ctx, `SELECT id, org_id, name, description, model_config_id, subagent_model_config_id, system_prompt, array_to_json(skill_ids)::text, array_to_json(tool_ids)::text, folder_id, max_turns, all_builtin_tools, created_by, created_at, updated_at FROM agents WHERE id = $1`, session.AgentID).Scan(
-		&agent.ID, &agent.OrgID, &agent.Name, &agent.Description, &agent.ModelConfigID, &agent.SubagentModelConfigID, &systemPrompt, &skillIDs, &toolIDs, &agent.FolderID, &agent.MaxTurns, &agent.AllBuiltinTools, &agent.CreatedBy, &agent.CreatedAt, &agent.UpdatedAt)
+	err = e.pool.QueryRow(ctx, `SELECT id, org_id, name, description, model_config_id, subagent_model_config_id, system_prompt, array_to_json(skill_ids)::text, array_to_json(tool_ids)::text, folder_id, max_turns, COALESCE(reasoning_effort, ''), all_builtin_tools, created_by, created_at, updated_at FROM agents WHERE id = $1`, session.AgentID).Scan(
+		&agent.ID, &agent.OrgID, &agent.Name, &agent.Description, &agent.ModelConfigID, &agent.SubagentModelConfigID, &systemPrompt, &skillIDs, &toolIDs, &agent.FolderID, &agent.MaxTurns, &agent.ReasoningEffort, &agent.AllBuiltinTools, &agent.CreatedBy, &agent.CreatedAt, &agent.UpdatedAt)
 	if err != nil {
 		return "", "", nil, events, nil, fmt.Errorf("get agent: %w", err)
 	}
@@ -589,7 +589,12 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 			}
 		}
 		modelName = mc.Model
-		if effort := e.GetReasoningEffort(sessionID); effort != "" {
+		effort := e.GetReasoningEffort(sessionID)
+		if effort == "" {
+			// Fall back to the agent's configured default (#326).
+			effort = agent.ReasoningEffort
+		}
+		if effort != "" {
 			if mc.DefaultParams == nil {
 				mc.DefaultParams = make(map[string]any)
 			}

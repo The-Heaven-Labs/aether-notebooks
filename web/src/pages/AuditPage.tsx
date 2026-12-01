@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp } from 'lucide-react'
 import { api } from '../api/client'
 import type { AuditEntry } from '../types'
 import { AppShell } from '../components/AppShell'
+import { NumberInput } from '../components/NumberInput'
 import { EmptyState } from '../components/EmptyState'
 import { SectionHeader } from '../components/SectionHeader'
 import { StyledTable } from '../components/StyledTable'
@@ -290,11 +291,11 @@ function AuditS3ConfigSection() {
           <div style={{ display: 'flex', gap: 12, ...rowStyle } as React.CSSProperties}>
             <div style={{ flex: 1 }}>
               <label style={lStyle}>Batch Size</label>
-              <input style={iStyle} type="number" value={batchSize} onChange={e => setBatchSize(parseInt(e.target.value) || 100)} min={1} />
+              <NumberInput style={iStyle} value={batchSize} onValueChange={v => setBatchSize(v ?? 100)} min={1} />
             </div>
             <div style={{ flex: 1 }}>
               <label style={lStyle}>Flush Interval (seconds)</label>
-              <input style={iStyle} type="number" value={flushIntervalSecs} onChange={e => setFlushIntervalSecs(parseInt(e.target.value) || 60)} min={1} />
+              <NumberInput style={iStyle} value={flushIntervalSecs} onValueChange={v => setFlushIntervalSecs(v ?? 60)} min={1} />
             </div>
           </div>
 

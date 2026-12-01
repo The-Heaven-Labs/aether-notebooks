@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { AppShell } from '../components/AppShell'
+import { NumberInput } from '../components/NumberInput'
 import { SectionHeader } from '../components/SectionHeader'
 import { StyledTable, rowStyle, cellStyle } from '../components/StyledTable'
 import { EmptyState } from '../components/EmptyState'
@@ -21,9 +22,10 @@ interface AgentForm {
   skill_ids: string[]
   tool_ids: string[]
   mcp_server_ids: string[]
-  max_turns: number
-  max_subagents: number
-  max_subagent_turns: number
+  max_turns: number | null
+  reasoning_effort: string
+  max_subagents: number | null
+  max_subagent_turns: number | null
 }
 
 const emptyForm = (): AgentForm => ({
@@ -36,6 +38,7 @@ const emptyForm = (): AgentForm => ({
   tool_ids: [],
   mcp_server_ids: [],
   max_turns: 90,
+  reasoning_effort: '',
   max_subagents: 5,
   max_subagent_turns: 20,
 })
@@ -87,9 +90,10 @@ export function AgentsPage() {
       skill_ids: form.skill_ids,
       tool_ids: form.tool_ids,
       mcp_server_ids: form.mcp_server_ids,
-      max_turns: form.max_turns || undefined,
-      max_subagents: form.max_subagents || undefined,
-      max_subagent_turns: form.max_subagent_turns || undefined,
+      max_turns: form.max_turns ?? undefined,
+      reasoning_effort: form.reasoning_effort,
+      max_subagents: form.max_subagents ?? undefined,
+      max_subagent_turns: form.max_subagent_turns ?? undefined,
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agents'] })
@@ -110,9 +114,10 @@ export function AgentsPage() {
       skill_ids: form.skill_ids,
       tool_ids: form.tool_ids,
       mcp_server_ids: form.mcp_server_ids,
-      max_turns: form.max_turns || undefined,
-      max_subagents: form.max_subagents || undefined,
-      max_subagent_turns: form.max_subagent_turns || undefined,
+      max_turns: form.max_turns ?? undefined,
+      reasoning_effort: form.reasoning_effort,
+      max_subagents: form.max_subagents ?? undefined,
+      max_subagent_turns: form.max_subagent_turns ?? undefined,
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agents'] })
@@ -141,6 +146,7 @@ export function AgentsPage() {
       tool_ids: agent.tool_ids ?? [],
       mcp_server_ids: agent.mcp_server_ids ?? [],
       max_turns: agent.max_turns ?? 90,
+      reasoning_effort: agent.reasoning_effort ?? '',
       max_subagents: agent.max_subagents ?? 5,
       max_subagent_turns: agent.max_subagent_turns ?? 20,
     })
@@ -219,7 +225,11 @@ export function AgentsPage() {
                   </div>
                   <div className="agent-modal-row">
                     <span className="agent-modal-k">Max turns</span>
-                    <span className="agent-modal-v">{form.max_turns}</span>
+                    <span className="agent-modal-v">{form.max_turns ?? 90}</span>
+                  </div>
+                  <div className="agent-modal-row">
+                    <span className="agent-modal-k">Reasoning</span>
+                    <span className="agent-modal-v">{form.reasoning_effort || 'Model default'}</span>
                   </div>
                   <div className="agent-modal-row">
                     <span className="agent-modal-k">Skills</span>
@@ -401,36 +411,43 @@ function AgentFormFields({ form, setForm, modelConfigs, skills, tools, mcpServer
           {modelConfigs.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
         </select>
       </label>
+      <label style={styles.label}>Reasoning Effort
+        <select style={styles.input} value={form.reasoning_effort} onChange={e => setForm(f => ({ ...f, reasoning_effort: e.target.value }))}>
+          <option value="">Model default</option>
+          <option value="minimal">Minimal</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+        </select>
+        <span style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>Used when the model supports reasoning effort; a per-chat choice still overrides it.</span>
+      </label>
       <label style={styles.label}>Max Tool Turns
-        <input
-          type="text"
+        <NumberInput
           style={styles.input}
+          min={1}
+          max={200}
           value={form.max_turns}
-         
-         
-          onChange={e => setForm(f => ({ ...f, max_turns: parseInt(e.target.value) || 90 }))}
+          onValueChange={v => setForm(f => ({ ...f, max_turns: v }))}
         />
         <span style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>Default: 90, Max: 200</span>
       </label>
       <label style={styles.label}>Max Sub-Agents
-        <input
-          type="text"
+        <NumberInput
           style={styles.input}
+          min={1}
+          max={20}
           value={form.max_subagents}
-         
-         
-          onChange={e => setForm(f => ({ ...f, max_subagents: parseInt(e.target.value) || 5 }))}
+          onValueChange={v => setForm(f => ({ ...f, max_subagents: v }))}
         />
         <span style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>Default: 5, Max: 20</span>
       </label>
       <label style={styles.label}>Max Sub-Agent Turns
-        <input
-          type="text"
+        <NumberInput
           style={styles.input}
+          min={1}
+          max={200}
           value={form.max_subagent_turns}
-         
-         
-          onChange={e => setForm(f => ({ ...f, max_subagent_turns: parseInt(e.target.value) || 20 }))}
+          onValueChange={v => setForm(f => ({ ...f, max_subagent_turns: v }))}
         />
         <span style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>Default: 20, Max: 200</span>
       </label>
