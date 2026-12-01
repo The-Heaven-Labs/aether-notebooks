@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/the-heaven-labs/aether/internal/audit"
 	"github.com/the-heaven-labs/aether/internal/auth"
+	"github.com/the-heaven-labs/aether/internal/folders"
 	"github.com/the-heaven-labs/aether/internal/models"
 )
 
@@ -311,50 +312,12 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// createHomeFolder inserts a home folder for userID in orgID and seeds its ACL entry.
-// userName is used to generate the folder name (e.g. "Alice's Home").
+// createHomeFolder ensures userID has a home folder in orgID and seeds its ACL
+// entry. userName is kept for call-site compatibility; the folder is named
+// after the user's email.
 func createHomeFolder(ctx context.Context, q querier, orgID, userID, userName string) error {
-	// Check if home folder already exists for this user in this org
-	var existingID string
-	err := q.QueryRow(ctx,
-		`SELECT id FROM folders WHERE org_id = $1 AND owner_id = $2 AND is_home = true LIMIT 1`,
-		orgID, userID,
-	).Scan(&existingID)
-	if err == nil {
-		// Home folder already exists, return its ID
-		return nil
-	}
-	if err != pgx.ErrNoRows {
-		return fmt.Errorf("check existing home folder: %w", err)
-	}
-
-	// Get user email for folder name
-	var userEmail string
-	err = q.QueryRow(ctx, `SELECT email FROM users WHERE id = $1`, userID).Scan(&userEmail)
-	if err != nil {
-		return fmt.Errorf("get user email: %w", err)
-	}
-
-	// Create new home folder using email as the name
-	var folderID string
-	err = q.QueryRow(ctx,
-		`INSERT INTO folders (org_id, name, is_home, owner_id, created_by)
-		 VALUES ($1, $2, true, $3, $3)
-		 RETURNING id`,
-		orgID, userEmail, userID,
-	).Scan(&folderID)
-	if err != nil {
-		return fmt.Errorf("create home folder: %w", err)
-	}
-	_, err = q.Exec(ctx,
-		`INSERT INTO acl_entries (org_id, resource_type, resource_id, subject_type, subject_id, actions)
-		 VALUES ($1, 'folder', $2::uuid, 'user', $3, ARRAY['view','create','edit','manage','delete'])`,
-		orgID, folderID, userID,
-	)
-	if err != nil {
-		return fmt.Errorf("seed home folder ACL: %w", err)
-	}
-	return nil
+	_, err := folders.EnsureHome(ctx, q, orgID, userID)
+	return err
 }
 
 // clientIP returns the best-guess client IP from the request, respecting

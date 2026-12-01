@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/the-heaven-labs/aether/internal/executor"
 	"github.com/the-heaven-labs/aether/internal/favorites"
+	"github.com/the-heaven-labs/aether/internal/folders"
 	"github.com/the-heaven-labs/aether/internal/models"
 )
 
@@ -25,8 +26,8 @@ func RegisterNotebookTools(reg *ToolRegistry, db *pgxpool.Pool) {
 			Parameters  any    `json:"parameters"`
 		}{
 			Name:        "create_notebook",
-			Description: "Create a new notebook. Use this to start a new analysis project. The notebook will get the org's default connector if one exists.",
-			Parameters:  `{"type":"object","properties":{"title":{"type":"string","description":"Notebook title"},"description":{"type":"string","description":"Optional description"},"folder_id":{"type":"string","description":"Optional parent folder ID to place this notebook in"}},"required":["title"]}`,
+			Description: "Create a new notebook. Use this to start a new analysis project. Without a folder_id the notebook is created in the caller's home folder. The notebook will get the org's default connector if one exists.",
+			Parameters:  `{"type":"object","properties":{"title":{"type":"string","description":"Notebook title"},"description":{"type":"string","description":"Optional description"},"folder_id":{"type":"string","description":"Optional parent folder ID to place this notebook in; defaults to the caller's home folder"}},"required":["title"]}`,
 		},
 		Handler: makeCreateNotebookHandler(db),
 		Timeout: 15 * time.Second,
@@ -1792,6 +1793,14 @@ func makeCreateNotebookHandler(db *pgxpool.Pool) ToolHandler {
 				return nil, err
 			}
 			folderID = req.FolderID
+		} else {
+			// Agents (embedded and MCP) must not drop notebooks at the org root.
+			// Default to the caller's home folder, creating it when missing.
+			homeID, err := folders.EnsureHome(ctx.Context, db, ctx.OrgID, ctx.UserID)
+			if err != nil {
+				return nil, fmt.Errorf("resolve home folder: %w", err)
+			}
+			folderID = &homeID
 		}
 
 		_, err := db.Exec(ctx.Context, `

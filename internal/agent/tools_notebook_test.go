@@ -790,6 +790,95 @@ func TestAgentCreateNotebookSeedsACLForUser(t *testing.T) {
 	t.Logf("notebook %s seeded ACL correctly for user %s", nbID, userID)
 }
 
+// TestAgentCreateNotebookDefaultsToUserHomeFolder pins #319: an agent-created
+// notebook with no folder must land in the caller's home folder, not at the
+// org root. The home folder is created on demand when the user has none.
+func TestAgentCreateNotebookDefaultsToUserHomeFolder(t *testing.T) {
+	db := setupTestDB(t)
+	orgID, userID := createTestOrgAndUser(t, db.Pool)
+
+	reg := agent.NewToolRegistry()
+	agent.RegisterNotebookTools(reg, db.Pool)
+	def, ok := reg.Get("create_notebook")
+	if !ok {
+		t.Fatalf("create_notebook tool not found")
+	}
+	ctx := &agent.ToolContext{
+		Context:             context.Background(),
+		UserID:              userID,
+		OrgID:               orgID,
+		OrgRole:             "editor",
+		DB:                  db.Pool,
+		CheckPermissionFunc: permissivePermissionResolver,
+	}
+
+	for _, args := range []map[string]any{
+		{"title": "Omitted folder"},
+		{"title": "Empty folder", "folder_id": ""},
+	} {
+		raw, _ := json.Marshal(args)
+		result, err := def.Handler(raw, ctx)
+		if err != nil {
+			t.Fatalf("create notebook (%v): %v", args, err)
+		}
+		nbID := result.(map[string]any)["notebook_id"].(string)
+
+		var folderID *string
+		if err := db.Pool.QueryRow(context.Background(),
+			`SELECT folder_id FROM notebooks WHERE id = $1`, nbID).Scan(&folderID); err != nil {
+			t.Fatalf("get notebook folder: %v", err)
+		}
+		if folderID == nil {
+			t.Fatalf("notebook %s was created at the org root; expected the user's home folder", nbID)
+		}
+		var isHome bool
+		var ownerID string
+		if err := db.Pool.QueryRow(context.Background(),
+			`SELECT is_home, owner_id FROM folders WHERE id = $1`, *folderID).Scan(&isHome, &ownerID); err != nil {
+			t.Fatalf("get home folder: %v", err)
+		}
+		if !isHome || ownerID != userID {
+			t.Fatalf("notebook folder %s is not the caller's home (is_home=%v owner=%s want %s)", *folderID, isHome, ownerID, userID)
+		}
+	}
+}
+
+func TestAgentCreateNotebookHonorsExplicitFolder(t *testing.T) {
+	db := setupTestDB(t)
+	orgID, userID := createTestOrgAndUser(t, db.Pool)
+
+	folderID := uuid.New().String()
+	if _, err := db.Pool.Exec(context.Background(),
+		`INSERT INTO folders (id, org_id, name, is_home, owner_id, created_by) VALUES ($1, $2, $3, false, $4, $4)`,
+		folderID, orgID, "Explicit folder", userID); err != nil {
+		t.Fatalf("create folder: %v", err)
+	}
+
+	reg := agent.NewToolRegistry()
+	agent.RegisterNotebookTools(reg, db.Pool)
+	def, _ := reg.Get("create_notebook")
+	raw, _ := json.Marshal(map[string]any{"title": "In folder", "folder_id": folderID})
+	result, err := def.Handler(raw, &agent.ToolContext{
+		Context:             context.Background(),
+		UserID:              userID,
+		OrgID:               orgID,
+		OrgRole:             "editor",
+		DB:                  db.Pool,
+		CheckPermissionFunc: permissivePermissionResolver,
+	})
+	if err != nil {
+		t.Fatalf("create notebook: %v", err)
+	}
+	nbID := result.(map[string]any)["notebook_id"].(string)
+	var got *string
+	if err := db.Pool.QueryRow(context.Background(), `SELECT folder_id FROM notebooks WHERE id = $1`, nbID).Scan(&got); err != nil {
+		t.Fatalf("get notebook folder: %v", err)
+	}
+	if got == nil || *got != folderID {
+		t.Fatalf("expected explicit folder %s, got %v", folderID, got)
+	}
+}
+
 func TestAgentCreateSkillSeedsACLForUser(t *testing.T) {
 	db := setupTestDB(t)
 	orgID, userID := createTestOrgAndUser(t, db.Pool)
