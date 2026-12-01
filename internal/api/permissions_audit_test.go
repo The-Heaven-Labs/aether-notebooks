@@ -143,7 +143,7 @@ func SetupAuditTest(t *testing.T) *AuditFixtures {
 
 	// adminA — register org, becomes admin
 	adminAEmail := fmt.Sprintf("admina-%d@test.com", now)
-	f.Tokens["adminA"] = registerAndGetToken(t, srv, adminAEmail, "Org A")
+	f.Tokens["adminA"] = registerAndGetToken(t, srv, adminAEmail, fmt.Sprintf("Org A %d", now))
 	f.UserIDs["adminA"] = userIDFromToken(t, srv, f.Tokens["adminA"])
 	orgAID := orgIDFromUser(t, srv, f.UserIDs["adminA"])
 	f.OrgA.OrgID = orgAID
@@ -198,7 +198,7 @@ func SetupAuditTest(t *testing.T) *AuditFixtures {
 	// ===== ORG B =====
 
 	adminBEmail := fmt.Sprintf("adminb-%d@test.com", now)
-	f.Tokens["adminB"] = registerAndGetToken(t, srv, adminBEmail, "Org B")
+	f.Tokens["adminB"] = registerAndGetToken(t, srv, adminBEmail, fmt.Sprintf("Org B %d", now))
 	f.UserIDs["adminB"] = userIDFromToken(t, srv, f.Tokens["adminB"])
 	orgBID := orgIDFromUser(t, srv, f.UserIDs["adminB"])
 	f.OrgB.OrgID = orgBID
