@@ -423,6 +423,7 @@ export interface Member {
   name: string
   role: string
   joined_at: string
+  groups?: Array<{ id: string; name: string }>
 }
 
 export interface Folder {

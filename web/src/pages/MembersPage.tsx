@@ -170,15 +170,15 @@ export function MembersPage() {
 
         {/* Members table */}
         <div style={{ marginTop: 24 }}>
-          <StyledTable headers={['Name', 'Email', 'Role', 'Joined', 'Actions']}>
+          <StyledTable headers={['Name', 'Email', 'Role', 'Groups', 'Joined', 'Actions']}>
           {isLoading && (
             <tr>
-              <td colSpan={5} style={styles.emptyCell}>Loading members…</td>
+              <td colSpan={6} style={styles.emptyCell}>Loading members…</td>
             </tr>
           )}
           {!isLoading && members.length === 0 && (
             <tr>
-              <td colSpan={5} style={styles.emptyCell}>No members found.</td>
+              <td colSpan={6} style={styles.emptyCell}>No members found.</td>
             </tr>
           )}
           {members.map((m) => {
@@ -204,6 +204,17 @@ export function MembersPage() {
                       <option key={r} value={r}>{formatRole(r)}</option>
                     ))}
                   </select>
+                </td>
+                <td style={cellStyle}>
+                  {(m.groups ?? []).length === 0 ? (
+                    <span style={styles.noGroups}>—</span>
+                  ) : (
+                    <div style={styles.groupList}>
+                      {(m.groups ?? []).map((g) => (
+                        <span key={g.id} style={styles.groupChip} title={g.name}>{g.name}</span>
+                      ))}
+                    </div>
+                  )}
                 </td>
                 <td style={{ ...cellStyle, color: 'var(--text-secondary)', fontSize: 12 }}>{joinedDate}</td>
                 <td style={styles.tdActions}>
@@ -237,6 +248,29 @@ export function MembersPage() {
 }
 
 const styles: Record<string, React.CSSProperties> = {
+  groupList: {
+    display: 'flex',
+    flexWrap: 'wrap' as const,
+    gap: 4,
+    maxWidth: 220,
+  },
+  groupChip: {
+    fontSize: 10,
+    fontFamily: 'var(--font-mono)',
+    color: 'var(--text-secondary)',
+    background: 'var(--bg-elevated)',
+    border: '1px solid var(--border-light)',
+    borderRadius: 3,
+    padding: '1px 6px',
+    whiteSpace: 'nowrap' as const,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    maxWidth: 140,
+  },
+  noGroups: {
+    fontSize: 12,
+    color: 'var(--text-muted)',
+  },
   body: { maxWidth: 1100, margin: '0 auto', padding: '32px 40px', width: '100%' },
   inviteRow: { display: 'flex', gap: 10, alignItems: 'center' },
   emailInput: {
