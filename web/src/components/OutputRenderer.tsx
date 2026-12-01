@@ -4,6 +4,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { useQuery } from '@tanstack/react-query'
 import type { Output, ResultSet, Column, OutputStubData } from '../types'
 import type { ChartConfig } from '../charts'
+import { queryResultsFilename } from '../utils/downloadName'
 import { ToggleLeft, Calendar, Clock, Fingerprint, Ban, Binary, Table, BarChart2, Timer, Sigma, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, X, Copy, Check, Download } from 'lucide-react'
 import { api, getToken } from '../api/client'
 import { getApiUrl } from '../config'
@@ -374,7 +375,7 @@ function exportCSV(rs: ResultSet): void {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = 'query-results.csv'
+  a.download = queryResultsFilename('csv')
   a.click()
   URL.revokeObjectURL(url)
 }
@@ -392,7 +393,7 @@ function exportJSON(rs: ResultSet): void {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = 'query-results.json'
+  a.download = queryResultsFilename('json')
   a.click()
   URL.revokeObjectURL(url)
 }

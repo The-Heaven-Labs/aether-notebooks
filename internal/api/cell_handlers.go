@@ -615,7 +615,7 @@ func (s *Server) handleCellOutputsDownload(w http.ResponseWriter, r *http.Reques
 		outputs = []byte("[]")
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="cell-%s.json"`, cellID))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="cell-%s-%s.json"`, cellID, time.Now().UTC().Format("20060102-150405")))
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(outputs)))
 	w.Write(outputs)
 }
