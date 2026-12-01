@@ -3,6 +3,20 @@ import type { Cell } from '../types'
 export interface MergeCellContext {
   pendingExec: boolean
   dirty: boolean
+  /**
+   * Database timestamp (epoch ms) of the newest save this client knows the
+   * server acknowledged for the cell. A server copy whose `updated_at` predates
+   * it is a snapshot taken before that save (a GET that was already in flight,
+   * or a cached payload) and must not overwrite the local source text.
+   */
+  savedUpdatedAt?: number | null
+}
+
+/** True when a server cell predates the last acknowledged local save. */
+function predatesSave(server: Cell, savedUpdatedAt: number | null | undefined): boolean {
+  if (savedUpdatedAt == null || !server.updated_at) return false
+  const serverTime = Date.parse(server.updated_at)
+  return Number.isFinite(serverTime) && serverTime < savedUpdatedAt
 }
 
 // mergeServerCell reconciles a server-fetched cell with the locally cached
@@ -11,6 +25,12 @@ export interface MergeCellContext {
 export function mergeServerCell(local: Cell | undefined, server: Cell, ctx: MergeCellContext): Cell {
   if (!local) {
     return withDurationMetrics({ ...server })
+  }
+  // The whole server row is older than our last save: keep every local field.
+  // Adopting its source (or its older updated_at) would resurrect stale text —
+  // and the editor mirrors cell.source back into the shared Yjs document.
+  if (predatesSave(server, ctx.savedUpdatedAt)) {
+    return local
   }
   if (local.source === server.source) {
     if (ctx.pendingExec) return local

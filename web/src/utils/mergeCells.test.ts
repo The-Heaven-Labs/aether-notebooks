@@ -64,6 +64,43 @@ describe('mergeServerCell', () => {
     expect(merged.source).toBe('SELECT 2')
   })
 
+  it('keeps the local cell when the server copy predates the last save', () => {
+    // A GET that started before the save completed can land afterwards with
+    // the pre-save text. Its updated_at is older than the acknowledged save,
+    // so the whole row is stale and must not overwrite the local cell.
+    const local = cell({ source: 'SELECT typed', updated_at: '2026-09-14T00:00:10Z' })
+    const server = cell({ source: '', updated_at: '2026-09-14T00:00:00Z' })
+    const merged = mergeServerCell(local, server, {
+      pendingExec: false,
+      dirty: false,
+      savedUpdatedAt: Date.parse('2026-09-14T00:00:10Z'),
+    })
+    expect(merged).toBe(local)
+    expect(merged.source).toBe('SELECT typed')
+  })
+
+  it('adopts a server copy newer than the last save even when clean', () => {
+    const local = cell({ source: 'SELECT typed', updated_at: '2026-09-14T00:00:10Z' })
+    const server = cell({ source: 'SELECT agent', updated_at: '2026-09-14T00:00:20Z' })
+    const merged = mergeServerCell(local, server, {
+      pendingExec: false,
+      dirty: false,
+      savedUpdatedAt: Date.parse('2026-09-14T00:00:10Z'),
+    })
+    expect(merged.source).toBe('SELECT agent')
+  })
+
+  it('treats an unparseable or missing timestamp as current, not stale', () => {
+    const local = cell({ source: 'SELECT typed' })
+    const server = cell({ source: 'SELECT 2', updated_at: '' })
+    const merged = mergeServerCell(local, server, {
+      pendingExec: false,
+      dirty: false,
+      savedUpdatedAt: Date.parse('2026-09-14T00:00:10Z'),
+    })
+    expect(merged.source).toBe('SELECT 2')
+  })
+
   it('keeps local outputs when a differing server source arrives mid-execution', () => {
     const local = cell({ source: 'SELECT unsaved', outputs: [{ type: 'table', data: [] }] })
     const server = cell({ source: 'SELECT 2', outputs: [] })

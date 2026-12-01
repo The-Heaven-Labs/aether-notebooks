@@ -14,13 +14,16 @@ vi.mock('../components/AppShell', () => ({
 }))
 
 vi.mock('../components/Cell', () => ({
-  Cell: ({ cell, onRun, routing }: {
-    cell: { id: string; connector_id?: string; outputs?: Array<{ type: string; data: unknown }> }
+  Cell: ({ cell, onRun, onSourceChange, routing }: {
+    cell: { id: string; source: string; connector_id?: string; outputs?: Array<{ type: string; data: unknown }> }
     onRun: (cellId: string) => void
+    onSourceChange: (cellId: string, source: string) => void
     routing?: { connector_name?: string }
   }) => (
     <div id={`cell-${cell.id}`} data-testid={`cell-${cell.id}`} data-connector={cell.connector_id ?? 'inherit'}>
       <button type="button" onClick={() => onRun(cell.id)}>{`Run ${cell.id}`}</button>
+      <button type="button" onClick={() => onSourceChange(cell.id, `${cell.source} + edit`)}>{`Edit ${cell.id}`}</button>
+      <span data-testid={`cell-source-${cell.id}`}>{cell.source}</span>
       {routing?.connector_name && <span>{`endpoint ${routing.connector_name}`}</span>}
       {(cell.outputs ?? [])
         .filter((output) => output.type === 'error')
@@ -104,6 +107,17 @@ function dispatchCellOutput(cellId: string, userEmail: string) {
   act(() => {
     ws.onmessage?.({
       data: JSON.stringify({ type: 'cell_output', cell_id: cellId, outputs: [], user_email: userEmail }),
+    })
+  })
+}
+
+/** Pushes a `cell_updated` broadcast (non-agent: no source, by design). */
+function dispatchCellUpdated(cellId: string, updates: Record<string, unknown>, userEmail = 'user-1') {
+  const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1]
+  if (!ws) throw new Error('no WebSocket instance was created')
+  act(() => {
+    ws.onmessage?.({
+      data: JSON.stringify({ type: 'cell_updated', cell_id: cellId, ...updates, user_email: userEmail }),
     })
   })
 }
@@ -233,6 +247,41 @@ describe('NotebookPage cell connector inheritance', () => {
     // No cell-level connector: it inherits the notebook's connector, so a
     // later notebook-level change applies to it.
     expect(created).toHaveAttribute('data-connector', 'inherit')
+  })
+})
+
+describe('NotebookPage cell source stability', () => {
+  test('an unrelated cell_updated broadcast does not revert an already-saved cell', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      localStorage.setItem('aether_token', 'test-token')
+      const savedAt = '2026-01-01T00:00:10Z'
+      let puts = 0
+      server.use(
+        http.put('/api/v1/notebooks/:id/cells/:cellId', async ({ request }) => {
+          puts++
+          const body = await request.json() as { source: string }
+          // The real handler returns the persisted cell, including the DB
+          // updated_at the page uses as its save watermark.
+          return HttpResponse.json({ ...CELL_1, source: body.source, updated_at: savedAt })
+        }),
+      )
+      renderNotebook()
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit cell-1' }))
+      expect(await screen.findByTestId('cell-source-cell-1')).toHaveTextContent('SELECT 1 + edit')
+
+      await act(async () => { vi.advanceTimersByTime(1600) })
+      await waitFor(() => expect(puts).toBe(1))
+
+      // Another cell's save broadcasts cell_updated. The page re-merges every
+      // cell from the notebook query cache; cell-1's cached source must be the
+      // saved text, otherwise the merge resurrects its pre-edit source.
+      dispatchCellUpdated('cell-2', { updated_at: '2026-01-01T00:00:12Z' })
+
+      await waitFor(() => expect(screen.getByTestId('cell-source-cell-1')).toHaveTextContent('SELECT 1 + edit'))
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

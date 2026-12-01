@@ -241,6 +241,10 @@ export function NotebookPage() {
   const autoFocusCellRef = useRef(false)
   const pendingExecRef = useRef(new Set<string>())
   const dirtyCellsRef = useRef(new Set<string>())
+  // Newest server state accepted per cell, as a DB `updated_at` (epoch ms).
+  // Merges reject server copies older than it (a GET already in flight when a
+  // save landed, or a stale cached payload) so they cannot resurrect old text.
+  const savedCellUpdatedAtRef = useRef(new Map<string, number>())
   const saveTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
   const [historyCell, setHistoryCell] = useState<string | null>(null)
   const [historyVersions, setHistoryVersions] = useState<CellVersion[]>([])
@@ -632,6 +636,7 @@ export function NotebookPage() {
   const initializedRef = useRef(false)
   useEffect(() => {
     initializedRef.current = false
+    savedCellUpdatedAtRef.current.clear()
     setLocalCells([])
   }, [id])
   useEffect(() => {
@@ -644,6 +649,16 @@ export function NotebookPage() {
     }
     // Always sync localCells with notebook data (for agent updates)
     if (notebook) {
+      // Track the newest server state this client has seen per cell. Snapshots
+      // older than it are stale by definition and must never overwrite the
+      // local source (see mergeServerCell).
+      for (const nbCell of notebook.cells ?? []) {
+        const serverAt = Date.parse(nbCell.updated_at ?? '')
+        const known = savedCellUpdatedAtRef.current.get(nbCell.id)
+        if (Number.isFinite(serverAt) && (known == null || serverAt > known)) {
+          savedCellUpdatedAtRef.current.set(nbCell.id, serverAt)
+        }
+      }
       // Equal sources mean nothing is unsaved here — drop stale dirty flags so
       // they cannot keep an outdated local source alive across refetches.
       dirtyCellsRef.current = clearDirtyForSyncedCells(dirtyCellsRef.current, localCellsRef.current, notebook.cells)
@@ -655,6 +670,7 @@ export function NotebookPage() {
             {
               pendingExec: pendingExecRef.current.has(nbCell.id),
               dirty: dirtyCellsRef.current.has(nbCell.id),
+              savedUpdatedAt: savedCellUpdatedAtRef.current.get(nbCell.id),
             },
           ),
         )
@@ -715,6 +731,7 @@ export function NotebookPage() {
     mutationFn: (cellId: string) =>
       api.delete(`/api/v1/notebooks/${id}/cells/${cellId}`),
     onSuccess: (_, cellId) => {
+      savedCellUpdatedAtRef.current.delete(cellId)
       setLocalCells((prev) => prev.filter((c) => c.id !== cellId))
       qc.setQueryData<NotebookWithCells>(['notebook', id], (old) =>
         old ? { ...old, cells: (old.cells ?? []).filter((c) => c.id !== cellId) } : old
@@ -890,7 +907,31 @@ export function NotebookPage() {
   const saveCellSource = useCallback(async (cellId: string, source: string) => {
     setCellSaveState((prev) => ({ ...prev, [cellId]: { saving: true, savedAt: prev[cellId]?.savedAt ?? null, error: null } }))
     try {
-      await api.put(`/api/v1/notebooks/${id}/cells/${cellId}`, { source })
+      const saved = await api.put<Cell>(`/api/v1/notebooks/${id}/cells/${cellId}`, { source })
+      const savedAt = Date.parse(saved?.updated_at ?? '')
+      const knownAt = savedCellUpdatedAtRef.current.get(cellId)
+      if (Number.isFinite(savedAt) && (knownAt == null || savedAt > knownAt)) {
+        savedCellUpdatedAtRef.current.set(cellId, savedAt)
+      }
+      // Keep the notebook cache's derived source in step with the save. The WS
+      // `cell_updated` broadcast deliberately omits `source` (Yjs owns the
+      // text), so without this the cache keeps the cell's pre-save source and
+      // any later cache update merges that stale text back over the editor.
+      qc.setQueryData<NotebookWithCells>(['notebook', id], (old) => {
+        if (!old) return old
+        const cells = old.cells ?? []
+        const cached = cells.find(c => c.id === cellId)
+        if (!cached) return old
+        const cachedAt = Date.parse(cached.updated_at ?? '')
+        const nextUpdatedAt = Number.isFinite(savedAt) && (!Number.isFinite(cachedAt) || savedAt > cachedAt)
+          ? saved.updated_at
+          : cached.updated_at
+        if (cached.source === source && cached.updated_at === nextUpdatedAt) return old
+        return {
+          ...old,
+          cells: cells.map(c => (c.id === cellId ? { ...c, source, updated_at: nextUpdatedAt } : c)),
+        }
+      })
       // Only clear the dirty flag if no newer edit landed while the save was
       // in flight; otherwise the unsaved text must keep winning the merge.
       const current = localCellsRef.current.find(c => c.id === cellId)
@@ -902,7 +943,7 @@ export function NotebookPage() {
       const msg = err instanceof Error ? err.message : 'Save failed'
       setCellSaveState((prev) => ({ ...prev, [cellId]: { saving: false, savedAt: prev[cellId]?.savedAt ?? null, error: msg } }))
     }
-  }, [id])
+  }, [id, qc])
 
   const updateSource = useCallback((cellId: string, source: string) => {
     const current = localCellsRef.current.find(c => c.id === cellId)
