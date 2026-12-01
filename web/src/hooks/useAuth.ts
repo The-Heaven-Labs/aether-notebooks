@@ -1,5 +1,6 @@
 import { useState, useCallback, useContext, createContext, useLayoutEffect } from 'react'
 import { login as apiLogin, logout as apiLogout, register as apiRegister } from '../api/auth'
+import { UNAUTHORIZED_EVENT } from '../api/client'
 
 function parseJwt(token: string): Record<string, unknown> | null {
   try {
@@ -99,6 +100,15 @@ export function useAuthProvider(): AuthContextValue {
     localStorage.removeItem('aether_org_name')
     localStorage.removeItem('aether_is_platform_admin')
     setUser(null)
+  }, [])
+
+  // A rejected request means the session is gone even though this provider was
+  // mounted with a valid-looking token (#284): drop the user so ProtectedRoute
+  // sends the browser to /login with the current location saved.
+  useLayoutEffect(() => {
+    const onUnauthorized = () => setUser(null)
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
   }, [])
 
   // Check token expiry on every render (before paint) so ProtectedRoute catches expired tokens immediately

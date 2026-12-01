@@ -1,6 +1,13 @@
 import { getApiUrl } from '../config'
 const BASE_URL = getApiUrl()
 
+/**
+ * Fired when a data request is rejected with 401: the session token is gone or
+ * expired. The auth provider listens, clears its user, and ProtectedRoute
+ * redirects to /login with the current location saved (#284).
+ */
+export const UNAUTHORIZED_EVENT = 'aether:unauthorized'
+
 export function getToken(): string | null {
   return localStorage.getItem('aether_token')
 }
@@ -53,6 +60,13 @@ async function request<T>(
   })
 
   if (!res.ok) {
+    // A 401 on anything but the auth endpoints themselves means the stored
+    // session is no longer usable. Drop it and let the app re-route to /login
+    // instead of leaving the user on a page whose every action fails.
+    if (res.status === 401 && !path.startsWith('/api/v1/auth/')) {
+      clearToken()
+      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+    }
     const err = await res.json().catch(() => ({ error: res.statusText }))
     throw new ApiError(res.status, err.error || res.statusText, err)
   }

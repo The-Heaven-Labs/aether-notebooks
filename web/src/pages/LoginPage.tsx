@@ -32,7 +32,7 @@ function getPasswordStrength(pw: string): { score: number; label: string; color:
 }
 
 export function LoginPage() {
-  const { login, register, loginWithToken } = useAuth()
+  const { login, register, loginWithToken, isAuthenticated } = useAuth()
   const navigate = useNavigate()
   const passwordRef = useRef<HTMLInputElement>(null)
   const ssoButtonRef = useRef<HTMLButtonElement>(null)
@@ -73,6 +73,15 @@ export function LoginPage() {
     sessionStorage.removeItem('aether_redirect_after_login')
     return redirectTo || '/'
   }
+
+  // /login is only for signed-out visitors (#284). A valid session goes home
+  // (or back to the page that triggered the redirect), except while an OIDC
+  // callback is still exchanging ?token=.
+  const hasCallbackToken = new URLSearchParams(window.location.search).has('token')
+  useEffect(() => {
+    if (!isAuthenticated || hasCallbackToken) return
+    navigate(redirectAfterLogin(), { replace: true })
+  }, [isAuthenticated, hasCallbackToken, navigate])
 
   // Handle OIDC callback: pick up ?token= from the query string
   useEffect(() => {
