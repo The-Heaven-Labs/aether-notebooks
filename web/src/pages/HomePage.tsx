@@ -21,6 +21,7 @@ import { Skeleton } from '../components/Skeleton'
 import { Folder as FolderIcon, BookOpen, Bookmark, LayoutDashboard, Database, Home } from 'lucide-react'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { resolveInitialHomeFolder } from '../utils/homeFolder'
+import { formatFolderPath } from '../utils/folderPath'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -643,6 +644,9 @@ export function HomePage() {
     queryFn: () => api.get(`/api/v1/folders/${folderID}/ancestors`),
     enabled: !!folderID,
   })
+  // Full location of the listed items, shown on row hover (#310). Search
+  // results can span folders, so they are excluded.
+  const locationPath = useMemo(() => formatFolderPath(ancestors), [ancestors])
 
   const { data: members = [] } = useQuery<Array<{ user_id: string; name: string }>>({
     queryKey: ['members'],
@@ -1352,7 +1356,7 @@ export function HomePage() {
                           />
                         </div>
                       ) : (
-                        <button style={s.folderBtn} onClick={() => setSearchParams({ folder: f.id })}>
+                        <button style={s.folderBtn} onClick={() => setSearchParams({ folder: f.id })} title={searchQuery ? undefined : `${locationPath} / ${f.name}`}>
                           <FolderIcon size={16} style={{ color: 'var(--accent)', flexShrink: 0 }} />
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1427,7 +1431,7 @@ export function HomePage() {
                           />
                         </div>
                       ) : (
-                        <Link to={`/notebooks/${nb.id}`} style={s.itemLink} onClick={() => { if (folderID) sessionStorage.setItem('aether_last_folder', folderID) }}>
+                        <Link to={`/notebooks/${nb.id}`} style={s.itemLink} title={searchQuery ? undefined : locationPath} onClick={() => { if (folderID) sessionStorage.setItem('aether_last_folder', folderID) }}>
                           <BookOpen size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <span style={s.itemName}>{nb.title}</span>
@@ -1504,7 +1508,7 @@ export function HomePage() {
                           onClick={(e) => e.stopPropagation()}
                         />
                       </div>
-                      <Link to={`/connectors?edit=${c.id}`} style={s.itemLink}>
+                      <Link to={`/connectors?edit=${c.id}`} style={s.itemLink} title={searchQuery ? undefined : locationPath}>
                         <Database size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1583,7 +1587,7 @@ export function HomePage() {
                           onClick={(e) => e.stopPropagation()}
                         />
                       </div>
-                      <Link to={`/dashboards/${d.id}`} style={s.itemLink} onClick={() => { if (folderID) sessionStorage.setItem('aether_last_folder', folderID) }}>
+                      <Link to={`/dashboards/${d.id}`} style={s.itemLink} title={searchQuery ? undefined : locationPath} onClick={() => { if (folderID) sessionStorage.setItem('aether_last_folder', folderID) }}>
                         <LayoutDashboard size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <span style={s.itemName}>{d.title}</span>
