@@ -2,6 +2,7 @@ import { useRef, useEffect, useState } from 'react'
 import type { ChartModule, ChartProps, ConfigPanelProps } from './types'
 import { ChartTypeSelect, CHART_COLORS } from './common'
 import { ConfigHint } from './ConfigHint'
+import { NumberInput } from '../components/NumberInput'
 
 function formatNumber(value: unknown, decimalPlaces?: number): string {
   if (typeof value === 'number') {
@@ -152,14 +153,13 @@ function BigNumberConfigPanel({ config, columns, onChange }: ConfigPanelProps) {
       </div>
       <div style={styles.section}>
         <div style={styles.sectionLabel}>Decimal places</div>
-        <input
+        <NumberInput
           aria-label="Decimal places"
           style={styles.input}
-          type="number"
           min={0}
           max={10}
           value={config.decimalPlaces ?? 0}
-          onChange={e => onChange({ ...config, decimalPlaces: parseInt(e.target.value) || 0 })}
+          onValueChange={v => onChange({ ...config, decimalPlaces: v ?? 0 })}
         />
         <ConfigHint>Number of decimal digits (0 = whole numbers)</ConfigHint>
       </div>

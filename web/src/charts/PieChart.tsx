@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import type { ChartModule, ChartProps, ConfigPanelProps, ChartConfig } from './types'
 import { EChartsContainer, CHART_COLORS, getTooltipStyle, getContrastTextColor, useChartColors, useRowsAsObjects, useAxisColumns, detectAxisColumns, ChartTypeSelect, buildLegend } from './common'
 import { ConfigHint } from './ConfigHint'
+import { NumberInput } from '../components/NumberInput'
 
 // Title band occupied by the shared ECharts title component (`top: 8`, 14px
 // text plus padding). Outside pie labels are clamped below it so they can
@@ -248,14 +249,13 @@ function PieConfigPanel({ config, columns, onChange, data }: ConfigPanelProps) {
           </div>
           <div style={styles.section}>
             <div style={styles.sectionLabel}>Min label angle</div>
-            <input
+            <NumberInput
               aria-label="Min label angle"
-              type="number"
               min={0}
               max={90}
               style={styles.input}
               value={config.minShowLabelAngle ?? 0}
-              onChange={e => onChange({ ...config, minShowLabelAngle: parseInt(e.target.value) || 0 })}
+              onValueChange={v => onChange({ ...config, minShowLabelAngle: v ?? 0 })}
             />
             <ConfigHint>Slices smaller than this angle (deg) hide their label; 0 shows all</ConfigHint>
           </div>
@@ -306,26 +306,24 @@ function PieConfigPanel({ config, columns, onChange, data }: ConfigPanelProps) {
       <div style={styles.row}>
         <div style={styles.section}>
           <div style={styles.sectionLabel}>Start angle</div>
-          <input
+          <NumberInput
             aria-label="Start angle"
-            type="number"
             min={0}
             max={360}
             style={styles.input}
             value={config.startAngle ?? 90}
-            onChange={e => onChange({ ...config, startAngle: parseInt(e.target.value) || 90 })}
+            onValueChange={v => onChange({ ...config, startAngle: v ?? 90 })}
           />
         </div>
         <div style={styles.section}>
           <div style={styles.sectionLabel}>Pad angle</div>
-          <input
+          <NumberInput
             aria-label="Pad angle"
-            type="number"
             min={0}
             max={30}
             style={styles.input}
             value={config.padAngle ?? 0}
-            onChange={e => onChange({ ...config, padAngle: parseInt(e.target.value) || 0 })}
+            onValueChange={v => onChange({ ...config, padAngle: v ?? 0 })}
           />
         </div>
       </div>

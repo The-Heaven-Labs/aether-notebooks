@@ -1,6 +1,7 @@
 import { useState, useEffect, useId, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { AppShell } from '../components/AppShell'
+import { NumberInput } from '../components/NumberInput'
 import { SectionHeader } from '../components/SectionHeader'
 import { api, ApiError, getToken } from '../api/client'
 import { getApiUrl } from '../config'
@@ -1292,12 +1293,11 @@ const formInput: React.CSSProperties = {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 12 }}>
             <label style={formLabel}>
               Max bytes per cell output
-              <input
-                type="number"
+              <NumberInput
                 min={0}
                 style={formInput}
                 value={cellOutputMaxBytes}
-                onChange={e => setCellOutputMaxBytes(parseInt(e.target.value) || 0)}
+                onValueChange={v => setCellOutputMaxBytes(v ?? 0)}
               />
               <span style={{ color: 'var(--text-muted)', fontWeight: 400, fontSize: 11 }}>
                 Effective: {formatBytesLabel(cellOutputMaxBytesResolved)}
@@ -1305,12 +1305,11 @@ const formInput: React.CSSProperties = {
             </label>
             <label style={formLabel}>
               Max inline bytes per notebook view
-              <input
-                type="number"
+              <NumberInput
                 min={0}
                 style={formInput}
                 value={inlineOutputsMaxBytes}
-                onChange={e => setInlineOutputsMaxBytes(parseInt(e.target.value) || 0)}
+                onValueChange={v => setInlineOutputsMaxBytes(v ?? 0)}
               />
               <span style={{ color: 'var(--text-muted)', fontWeight: 400, fontSize: 11 }}>
                 Effective: {formatBytesLabel(inlineOutputsMaxBytesResolved)}
@@ -1337,13 +1336,12 @@ const formInput: React.CSSProperties = {
             Automatically delete audit logs older than this many days. Set to 0 to keep logs indefinitely.
           </p>
           <div style={{ display: 'flex', gap: 8 }}>
-            <input
-              type="number"
+            <NumberInput
               min={0}
               max={365}
               style={{ ...formInput, width: 100 }}
               value={auditRetentionDays}
-              onChange={e => setAuditRetentionDays(parseInt(e.target.value) || 0)}
+              onValueChange={v => setAuditRetentionDays(v ?? 0)}
             />
             <span style={{ fontSize: 13, color: 'var(--text-muted)', alignSelf: 'center' }}>days</span>
             <button

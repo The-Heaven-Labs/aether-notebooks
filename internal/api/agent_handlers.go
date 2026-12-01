@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,7 +33,7 @@ func (h *agentHandlers) handleListAgents(w http.ResponseWriter, r *http.Request)
 
 	rows, err := h.server.db.Pool.Query(r.Context(), `
 		SELECT a.id, a.org_id, a.name, a.description, a.model_config_id, a.subagent_model_config_id,
-			   a.system_prompt, a.skill_ids, a.tool_ids, a.all_builtin_tools, a.folder_id, a.max_turns, a.max_subagents, a.max_subagent_turns, a.created_by, a.created_at, a.updated_at,
+			   a.system_prompt, a.skill_ids, a.tool_ids, a.all_builtin_tools, a.folder_id, a.max_turns, COALESCE(a.reasoning_effort, ''), a.max_subagents, a.max_subagent_turns, a.created_by, a.created_at, a.updated_at,
 			   mc.default_params
 		FROM agents a
 		LEFT JOIN model_configs mc ON mc.id = a.model_config_id
@@ -50,7 +51,7 @@ func (h *agentHandlers) handleListAgents(w http.ResponseWriter, r *http.Request)
 		var desc, sysPrompt *string
 		var mcDefaultParams []byte
 		if err := rows.Scan(&a.ID, &a.OrgID, &a.Name, &desc, &a.ModelConfigID, &a.SubagentModelConfigID,
-			&sysPrompt, &a.SkillIDs, &a.ToolIDs, &a.AllBuiltinTools, &a.FolderID, &a.MaxTurns, &a.MaxSubAgents, &a.MaxSubagentTurns, &a.CreatedBy, &a.CreatedAt, &a.UpdatedAt,
+			&sysPrompt, &a.SkillIDs, &a.ToolIDs, &a.AllBuiltinTools, &a.FolderID, &a.MaxTurns, &a.ReasoningEffort, &a.MaxSubAgents, &a.MaxSubagentTurns, &a.CreatedBy, &a.CreatedAt, &a.UpdatedAt,
 			&mcDefaultParams); err != nil {
 			continue
 		}
@@ -257,6 +258,7 @@ func (h *agentHandlers) handleCreateAgent(w http.ResponseWriter, r *http.Request
 		MCPServerIDs          []string `json:"mcp_server_ids"`
 		FolderID              *string  `json:"folder_id"`
 		MaxTurns              *int     `json:"max_turns"`
+		ReasoningEffort       *string  `json:"reasoning_effort"`
 		MaxSubAgents          *int     `json:"max_subagents"`
 		MaxSubagentTurns      *int     `json:"max_subagent_turns"`
 	}
@@ -266,6 +268,20 @@ func (h *agentHandlers) handleCreateAgent(w http.ResponseWriter, r *http.Request
 	}
 	if req.AllBuiltinTools != nil {
 		slog.Warn("all_builtin_tools is deprecated and ignored; use tool_ids", "agent_name", req.Name)
+	}
+	allowedEfforts, err := h.reasoningEffortOptions(r.Context(), claims.OrgID, req.ModelConfigID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	reasoningEffort, ok := validateReasoningEffort(req.ReasoningEffort, allowedEfforts)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "reasoning_effort is not one of the selected model's reasoning_effort_options")
+		return
+	}
+	var createEffort any
+	if v, isStr := reasoningEffort.(string); isStr && v != "" {
+		createEffort = v
 	}
 	if req.SkillIDs == nil {
 		req.SkillIDs = []string{}
@@ -296,12 +312,12 @@ func (h *agentHandlers) handleCreateAgent(w http.ResponseWriter, r *http.Request
 		skillIDs = []string{}
 	}
 
-	_, err := h.server.db.Pool.Exec(r.Context(), `
+	_, err = h.server.db.Pool.Exec(r.Context(), `
 		INSERT INTO agents (id, org_id, name, description, model_config_id, subagent_model_config_id,
-			system_prompt, skill_ids, tool_ids, folder_id, max_turns, max_subagents, max_subagent_turns, created_by, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW(), NOW())
+			system_prompt, skill_ids, tool_ids, folder_id, max_turns, reasoning_effort, max_subagents, max_subagent_turns, created_by, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW(), NOW())
 	`, agentID, claims.OrgID, req.Name, req.Description, req.ModelConfigID, req.SubagentModelConfigID,
-		req.SystemPrompt, skillIDs, req.ToolIDs, req.FolderID, req.MaxTurns, maxSubAgents, maxSubagentTurns, claims.UserID)
+		req.SystemPrompt, skillIDs, req.ToolIDs, req.FolderID, req.MaxTurns, createEffort, maxSubAgents, maxSubagentTurns, claims.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -375,10 +391,10 @@ func (h *agentHandlers) handleGetAgent(w http.ResponseWriter, r *http.Request) {
 	var desc, sysPrompt *string
 	err = h.server.db.Pool.QueryRow(r.Context(), `
 		SELECT id, org_id, name, description, model_config_id, subagent_model_config_id,
-			   system_prompt, skill_ids, tool_ids, all_builtin_tools, folder_id, max_turns, max_subagents, max_subagent_turns, created_by, created_at, updated_at
+			   system_prompt, skill_ids, tool_ids, all_builtin_tools, folder_id, max_turns, COALESCE(reasoning_effort, ''), max_subagents, max_subagent_turns, created_by, created_at, updated_at
 		FROM agents WHERE id = $1 AND org_id = $2
 	`, agentID, claims.OrgID).Scan(&a.ID, &a.OrgID, &a.Name, &desc, &a.ModelConfigID, &a.SubagentModelConfigID,
-		&sysPrompt, &a.SkillIDs, &a.ToolIDs, &a.AllBuiltinTools, &a.FolderID, &a.MaxTurns, &a.MaxSubAgents, &a.MaxSubagentTurns, &a.CreatedBy, &a.CreatedAt, &a.UpdatedAt)
+		&sysPrompt, &a.SkillIDs, &a.ToolIDs, &a.AllBuiltinTools, &a.FolderID, &a.MaxTurns, &a.ReasoningEffort, &a.MaxSubAgents, &a.MaxSubagentTurns, &a.CreatedBy, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "agent not found")
 		return
@@ -458,6 +474,7 @@ func (h *agentHandlers) handleUpdateAgent(w http.ResponseWriter, r *http.Request
 		SubagentModelConfigID *string  `json:"subagent_model_config_id"`
 		MCPServerIDs          []string `json:"mcp_server_ids"`
 		MaxTurns              *int     `json:"max_turns"`
+		ReasoningEffort       *string  `json:"reasoning_effort"`
 		MaxSubAgents          *int     `json:"max_subagents"`
 		MaxSubagentTurns      *int     `json:"max_subagent_turns"`
 	}
@@ -467,6 +484,24 @@ func (h *agentHandlers) handleUpdateAgent(w http.ResponseWriter, r *http.Request
 	}
 	if req.AllBuiltinTools != nil {
 		slog.Warn("all_builtin_tools is deprecated and ignored; use tool_ids", "agent_id", agentID)
+	}
+	effectiveModelConfigID := req.ModelConfigID
+	if effectiveModelConfigID == nil {
+		var current *string
+		_ = h.server.db.Pool.QueryRow(r.Context(),
+			`SELECT model_config_id FROM agents WHERE id = $1 AND org_id = $2`,
+			agentID, claims.OrgID).Scan(&current)
+		effectiveModelConfigID = current
+	}
+	allowedEfforts, err := h.reasoningEffortOptions(r.Context(), claims.OrgID, effectiveModelConfigID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	reasoningEffort, ok := validateReasoningEffort(req.ReasoningEffort, allowedEfforts)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "reasoning_effort is not one of the selected model's reasoning_effort_options")
+		return
 	}
 
 	// Custom COALESCE for max_subagents (nullable int with default)
@@ -489,11 +524,12 @@ func (h *agentHandlers) handleUpdateAgent(w http.ResponseWriter, r *http.Request
 			model_config_id = COALESCE($7, model_config_id),
 			subagent_model_config_id = COALESCE($8, subagent_model_config_id),
 			max_turns = COALESCE($9, max_turns),
-			max_subagents = COALESCE($10, max_subagents),
-			max_subagent_turns = COALESCE($11, max_subagent_turns),
+			reasoning_effort = CASE WHEN $10::text IS NULL THEN reasoning_effort ELSE NULLIF($10::text, '') END,
+			max_subagents = COALESCE($11, max_subagents),
+			max_subagent_turns = COALESCE($12, max_subagent_turns),
 			updated_at = NOW()
-		WHERE id = $1 AND org_id = $12
-	`, agentID, req.Name, req.Description, req.SystemPrompt, req.SkillIDs, req.ToolIDs, req.ModelConfigID, req.SubagentModelConfigID, req.MaxTurns, updateMaxSubAgents, updateMaxSubagentTurns, claims.OrgID)
+		WHERE id = $1 AND org_id = $13
+	`, agentID, req.Name, req.Description, req.SystemPrompt, req.SkillIDs, req.ToolIDs, req.ModelConfigID, req.SubagentModelConfigID, req.MaxTurns, reasoningEffort, updateMaxSubAgents, updateMaxSubagentTurns, claims.OrgID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1395,4 +1431,43 @@ func (h *agentHandlers) handleGetSubagentMessages(w http.ResponseWriter, r *http
 		msgs = append(msgs, m)
 	}
 	writeJSON(w, http.StatusOK, msgs)
+}
+
+// reasoningEffortOptions returns the effort levels the selected model config
+// declares in default_params.reasoning_effort_options. A nil model config
+// yields no options; an unknown/foreign model config is an error.
+func (h *agentHandlers) reasoningEffortOptions(ctx context.Context, orgID string, modelConfigID *string) ([]string, error) {
+	if modelConfigID == nil || *modelConfigID == "" {
+		return nil, nil
+	}
+	var raw []byte
+	if err := h.server.db.Pool.QueryRow(ctx, `
+		SELECT COALESCE(default_params->'reasoning_effort_options', '[]'::jsonb)
+		FROM model_configs WHERE id = $1 AND org_id = $2
+	`, *modelConfigID, orgID).Scan(&raw); err != nil {
+		return nil, fmt.Errorf("model config not found")
+	}
+	var options []string
+	if err := json.Unmarshal(raw, &options); err != nil {
+		return nil, fmt.Errorf("read reasoning effort options: %w", err)
+	}
+	return options, nil
+}
+
+// validateReasoningEffort checks a requested effort against what the selected
+// model declares. nil leaves an update untouched and "" clears the value.
+func validateReasoningEffort(raw *string, allowed []string) (any, bool) {
+	if raw == nil {
+		return nil, true
+	}
+	value := strings.ToLower(strings.TrimSpace(*raw))
+	if value == "" {
+		return "", true
+	}
+	for _, option := range allowed {
+		if strings.EqualFold(option, value) {
+			return value, true
+		}
+	}
+	return nil, false
 }
