@@ -9,6 +9,9 @@ import type { ConnectorSchema, SchemaColumn } from '../types'
 export function buildSqlCompletionSchema(catalog: ConnectorSchema): Record<string, readonly string[]> {
   const schema: Record<string, string[]> = {}
   for (const table of catalog.tables) {
+    // Catalog introspection exposes ClickHouse's system tables for grants, but
+    // they are noise in everyday SQL completion (#316).
+    if (table.schema === 'system') continue
     const columns = table.columns.map((c: SchemaColumn) => c.name)
     schema[table.name] = columns
     if (table.schema) {

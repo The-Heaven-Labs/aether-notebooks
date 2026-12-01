@@ -39,6 +39,17 @@ describe('buildSqlCompletionSchema', () => {
     expect(schema['b.users']).toEqual(['uuid'])
   })
 
+  it('keeps ClickHouse system tables out of completions (#316)', () => {
+    const catalog = makeCatalog(
+      { schema: 'analytics', name: 'events', columns: [{ name: 'id', type: 'UInt64' }] },
+      { schema: 'system', name: 'tables', columns: [{ name: 'name', type: 'String' }] },
+    )
+    const schema = buildSqlCompletionSchema(catalog)
+    expect(schema['analytics.events']).toEqual(['id'])
+    expect(schema['system.tables']).toBeUndefined()
+    expect(schema.tables).toBeUndefined()
+  })
+
   it('allows empty catalogs and empty column lists', () => {
     expect(buildSqlCompletionSchema({ tables: [] })).toEqual({})
     expect(buildSqlCompletionSchema({ tables: [{ schema: '', name: 'empty', columns: [] }] })).toEqual({

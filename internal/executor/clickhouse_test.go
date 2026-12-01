@@ -138,3 +138,29 @@ func TestClickHouseDatabases(t *testing.T) {
 		t.Error("expected at least one database")
 	}
 }
+
+// #316: warehouse admins must be able to see and grant ClickHouse system
+// tables, so catalog introspection keeps the system database.
+func TestClickHouseSchemaIncludesSystemTables(t *testing.T) {
+	cfg := testDevClickHouseConfig(t)
+	exec, err := executor.NewClickHouseExecutor(cfg)
+	if err != nil {
+		t.Skipf("default ClickHouse not reachable: %v", err)
+	}
+	defer exec.Close()
+
+	schema, err := exec.Schema(context.Background())
+	if err != nil {
+		t.Fatalf("schema: %v", err)
+	}
+	found := false
+	for _, table := range schema.Tables {
+		if table.Schema == "system" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("expected the system database to be visible in the connector schema")
+	}
+}

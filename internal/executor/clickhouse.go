@@ -622,7 +622,7 @@ func (c *ClickHouseExecutor) Schema(ctx context.Context) (*SchemaInfo, error) {
 	rows, err := c.conn.Query(ctx,
 		`SELECT database, table, name, type, comment
 		 FROM system.columns
-		 WHERE database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA')
+		 WHERE database NOT IN ('information_schema', 'INFORMATION_SCHEMA')
 		 ORDER BY database, table, position`)
 	if err != nil {
 		return nil, err
