@@ -70,26 +70,27 @@ func TestProcessMessage_UsesAgentReasoningEffortDefault(t *testing.T) {
 		t.Fatalf("ProcessMessage: %v", err)
 	}
 
-	mu.Lock()
-	first := seen[0]
-	mu.Unlock()
-	if first != "high" {
-		t.Fatalf("expected the agent's reasoning_effort=high to be sent, got %v", first)
+	hasEffort := func(want string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, value := range seen {
+			if value == want {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasEffort("high") {
+		t.Fatalf("expected the agent's reasoning_effort=high to be sent, got %v", seen)
 	}
 
-	// A per-chat selection overrides the agent default. Reset the capture so an
-	// asynchronous title-generation call cannot be mistaken for the main one.
-	mu.Lock()
-	seen = nil
-	mu.Unlock()
+	// A per-chat selection overrides the agent default. Title generation may
+	// run asynchronously, so look for the effort rather than a call index.
 	engine.SetReasoningEffort(sid, "low")
 	if _, _, _, _, _, err := engine.ProcessMessage(context.Background(), sid, "again", nil, nil, masterKey, nil, nil, nil, nil, nil, nil); err != nil {
 		t.Fatalf("ProcessMessage: %v", err)
 	}
-	mu.Lock()
-	last := seen[0]
-	mu.Unlock()
-	if last != "low" {
-		t.Fatalf("expected the per-chat override to win, got %v", last)
+	if !hasEffort("low") {
+		t.Fatalf("expected the per-chat override to win, got %v", seen)
 	}
 }

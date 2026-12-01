@@ -269,9 +269,14 @@ func (h *agentHandlers) handleCreateAgent(w http.ResponseWriter, r *http.Request
 	if req.AllBuiltinTools != nil {
 		slog.Warn("all_builtin_tools is deprecated and ignored; use tool_ids", "agent_name", req.Name)
 	}
-	reasoningEffort, ok := normalizeReasoningEffort(req.ReasoningEffort)
+	allowedEfforts, err := h.reasoningEffortOptions(r.Context(), claims.OrgID, req.ModelConfigID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	reasoningEffort, ok := validateReasoningEffort(req.ReasoningEffort, allowedEfforts)
 	if !ok {
-		writeError(w, http.StatusBadRequest, "reasoning_effort must be one of: minimal, low, medium, high")
+		writeError(w, http.StatusBadRequest, "reasoning_effort is not one of the selected model's reasoning_effort_options")
 		return
 	}
 	var createEffort any
@@ -307,7 +312,7 @@ func (h *agentHandlers) handleCreateAgent(w http.ResponseWriter, r *http.Request
 		skillIDs = []string{}
 	}
 
-	_, err := h.server.db.Pool.Exec(r.Context(), `
+	_, err = h.server.db.Pool.Exec(r.Context(), `
 		INSERT INTO agents (id, org_id, name, description, model_config_id, subagent_model_config_id,
 			system_prompt, skill_ids, tool_ids, folder_id, max_turns, reasoning_effort, max_subagents, max_subagent_turns, created_by, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW(), NOW())
@@ -480,9 +485,22 @@ func (h *agentHandlers) handleUpdateAgent(w http.ResponseWriter, r *http.Request
 	if req.AllBuiltinTools != nil {
 		slog.Warn("all_builtin_tools is deprecated and ignored; use tool_ids", "agent_id", agentID)
 	}
-	reasoningEffort, ok := normalizeReasoningEffort(req.ReasoningEffort)
+	effectiveModelConfigID := req.ModelConfigID
+	if effectiveModelConfigID == nil {
+		var current *string
+		_ = h.server.db.Pool.QueryRow(r.Context(),
+			`SELECT model_config_id FROM agents WHERE id = $1 AND org_id = $2`,
+			agentID, claims.OrgID).Scan(&current)
+		effectiveModelConfigID = current
+	}
+	allowedEfforts, err := h.reasoningEffortOptions(r.Context(), claims.OrgID, effectiveModelConfigID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	reasoningEffort, ok := validateReasoningEffort(req.ReasoningEffort, allowedEfforts)
 	if !ok {
-		writeError(w, http.StatusBadRequest, "reasoning_effort must be one of: minimal, low, medium, high")
+		writeError(w, http.StatusBadRequest, "reasoning_effort is not one of the selected model's reasoning_effort_options")
 		return
 	}
 
@@ -1415,17 +1433,41 @@ func (h *agentHandlers) handleGetSubagentMessages(w http.ResponseWriter, r *http
 	writeJSON(w, http.StatusOK, msgs)
 }
 
-// normalizeReasoningEffort validates an agent-level reasoning effort. An empty
-// value means "use the model default"; nil leaves an update untouched.
-func normalizeReasoningEffort(raw *string) (any, bool) {
+// reasoningEffortOptions returns the effort levels the selected model config
+// declares in default_params.reasoning_effort_options. A nil model config
+// yields no options; an unknown/foreign model config is an error.
+func (h *agentHandlers) reasoningEffortOptions(ctx context.Context, orgID string, modelConfigID *string) ([]string, error) {
+	if modelConfigID == nil || *modelConfigID == "" {
+		return nil, nil
+	}
+	var raw []byte
+	if err := h.server.db.Pool.QueryRow(ctx, `
+		SELECT COALESCE(default_params->'reasoning_effort_options', '[]'::jsonb)
+		FROM model_configs WHERE id = $1 AND org_id = $2
+	`, *modelConfigID, orgID).Scan(&raw); err != nil {
+		return nil, fmt.Errorf("model config not found")
+	}
+	var options []string
+	if err := json.Unmarshal(raw, &options); err != nil {
+		return nil, fmt.Errorf("read reasoning effort options: %w", err)
+	}
+	return options, nil
+}
+
+// validateReasoningEffort checks a requested effort against what the selected
+// model declares. nil leaves an update untouched and "" clears the value.
+func validateReasoningEffort(raw *string, allowed []string) (any, bool) {
 	if raw == nil {
 		return nil, true
 	}
 	value := strings.ToLower(strings.TrimSpace(*raw))
-	switch value {
-	case "", "minimal", "low", "medium", "high":
-		return value, true
-	default:
-		return nil, false
+	if value == "" {
+		return "", true
 	}
+	for _, option := range allowed {
+		if strings.EqualFold(option, value) {
+			return value, true
+		}
+	}
+	return nil, false
 }

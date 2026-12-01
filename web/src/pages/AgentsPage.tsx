@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { AppShell } from '../components/AppShell'
 import { NumberInput } from '../components/NumberInput'
+import { modelReasoningEffortOptions } from '../utils/reasoningEffort'
 import { SectionHeader } from '../components/SectionHeader'
 import { StyledTable, rowStyle, cellStyle } from '../components/StyledTable'
 import { EmptyState } from '../components/EmptyState'
@@ -359,6 +360,12 @@ function AgentFormFields({ form, setForm, modelConfigs, skills, tools, mcpServer
   toggleTool: (id: string) => void
   toggleMCPServer: (id: string) => void
 }) {
+
+  const effortOptions = useMemo(
+    () => modelReasoningEffortOptions(modelConfigs.find(m => m.id === form.model_config_id)),
+    [modelConfigs, form.model_config_id],
+  )
+
   const [skillSearch, setSkillSearch] = useState('')
   const [toolSearch, setToolSearch] = useState('')
   const [mcpSearch, setMcpSearch] = useState('')
@@ -400,7 +407,15 @@ function AgentFormFields({ form, setForm, modelConfigs, skills, tools, mcpServer
         />
       </label>
       <label style={styles.label}>Model
-        <select style={styles.input} value={form.model_config_id} onChange={e => setForm(f => ({ ...f, model_config_id: e.target.value }))}>
+        <select style={styles.input} value={form.model_config_id} onChange={e => {
+          const modelId = e.target.value
+          const options = modelReasoningEffortOptions(modelConfigs.find(m => m.id === modelId))
+          setForm(f => ({
+            ...f,
+            model_config_id: modelId,
+            reasoning_effort: options.includes(f.reasoning_effort) ? f.reasoning_effort : '',
+          }))
+        }}>
           {form.model_config_id === '' && <option value="">Select a model...</option>}
           {modelConfigs.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
         </select>
@@ -412,14 +427,21 @@ function AgentFormFields({ form, setForm, modelConfigs, skills, tools, mcpServer
         </select>
       </label>
       <label style={styles.label}>Reasoning Effort
-        <select style={styles.input} value={form.reasoning_effort} onChange={e => setForm(f => ({ ...f, reasoning_effort: e.target.value }))}>
+        <select
+          style={{ ...styles.input, opacity: effortOptions.length === 0 ? 0.6 : 1 }}
+          value={form.reasoning_effort}
+          disabled={effortOptions.length === 0}
+          title={effortOptions.length === 0 ? 'The selected model does not declare reasoning_effort_options' : undefined}
+          onChange={e => setForm(f => ({ ...f, reasoning_effort: e.target.value }))}
+        >
           <option value="">Model default</option>
-          <option value="minimal">Minimal</option>
-          <option value="low">Low</option>
-          <option value="medium">Medium</option>
-          <option value="high">High</option>
+          {effortOptions.map(o => <option key={o} value={o}>{o.charAt(0).toUpperCase() + o.slice(1)}</option>)}
         </select>
-        <span style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>Used when the model supports reasoning effort; a per-chat choice still overrides it.</span>
+        <span style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>
+          {effortOptions.length === 0
+            ? 'The selected model does not declare reasoning-effort options.'
+            : 'Options come from the model; a per-chat choice still overrides them.'}
+        </span>
       </label>
       <label style={styles.label}>Max Tool Turns
         <NumberInput
