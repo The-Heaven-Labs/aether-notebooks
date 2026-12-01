@@ -207,6 +207,19 @@ export function NotebookPage() {
   notebookConnectorIdRef.current = notebookConnectorId
 
   const [following, setFollowing] = useState<{ email: string; name: string } | null>(null)
+  // Presence for the AI agent: show it only while it is actually working in
+  // this notebook, and drop it after a minute of quiet (#318).
+  const [agentActive, setAgentActive] = useState(false)
+  const agentActiveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const noteAgentActivity = useCallback((userEmail?: string) => {
+    if (!isAgentOrigin(userEmail)) return
+    setAgentActive(true)
+    if (agentActiveTimer.current) clearTimeout(agentActiveTimer.current)
+    agentActiveTimer.current = setTimeout(() => setAgentActive(false), 60_000)
+  }, [])
+  useEffect(() => () => {
+    if (agentActiveTimer.current) clearTimeout(agentActiveTimer.current)
+  }, [])
   const [viewOpen, setViewOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
   const viewBtnRef = useRef<HTMLButtonElement>(null)
@@ -308,6 +321,7 @@ export function NotebookPage() {
   }, [following])
 
   useNotebookWs(id, useCallback((cellId: string, outputs: Array<{ type: string; data: unknown }>, userEmail?: string, totalTimeMs?: number) => {
+    noteAgentActivity(userEmail)
     setLocalCells((prev) => {
       const metrics = totalTimeMs ? { connect_time_ms: 0, query_time_ms: 0, render_time_ms: 0, total_time_ms: totalTimeMs } : undefined
       return prev.map((c) => (c.id === cellId ? { ...c, outputs: outputs as Output[], metrics: metrics || c.metrics } : c))
@@ -339,14 +353,15 @@ export function NotebookPage() {
         flashCell(cellId)
       }
     }
-  }, [shouldScroll]), useCallback((cellId: string, metadata: Record<string, unknown>, userEmail?: string) => {
+  }, [shouldScroll, noteAgentActivity]), useCallback((cellId: string, metadata: Record<string, unknown>, userEmail?: string) => {
+    noteAgentActivity(userEmail)
     setLocalCells((prev) =>
       prev.map((c) => (c.id === cellId ? { ...c, metadata } : c)),
     )
-    if (!pendingExecRef.current.has(cellId) && (isAgentOrigin(userEmail) || shouldScroll(userEmail))) {
+    if (!pendingExecRef.current.has(cellId) && shouldScroll(userEmail)) {
       flashCell(cellId)
     }
-  }, [shouldScroll]), useCallback((cellId: string, updates: Record<string, unknown>, userEmail?: string) => {
+  }, [shouldScroll, noteAgentActivity]), useCallback((cellId: string, updates: Record<string, unknown>, userEmail?: string) => {
     // cell_updated event received — apply broadcast fields to local cache
     // Skip source for regular users (Yjs is source of truth), but apply
     // it for agent updates since Yjs may not be synced in real-time.
@@ -372,7 +387,8 @@ export function NotebookPage() {
     if (!pendingExecRef.current.has(cellId) && shouldScroll(userEmail)) {
       flashCell(cellId)
     }
-  }, [id, qc, shouldScroll]), useCallback((cell: Cell, userEmail?: string) => {
+  }, [id, qc, shouldScroll, noteAgentActivity]), useCallback((cell: Cell, userEmail?: string) => {
+    noteAgentActivity(userEmail)
     setLocalCells((prev) => {
       if (prev.some((c) => c.id === cell.id)) return prev
       const shifted = prev.map((c) =>
@@ -394,21 +410,22 @@ export function NotebookPage() {
     } else if (action === 'flash' && !pendingExecRef.current.has(cell.id)) {
       flashCell(cell.id)
     }
-  }, [id, qc, shouldScroll]), useCallback((cellId: string) => {
+  }, [id, qc, shouldScroll, noteAgentActivity]), useCallback((cellId: string, userEmail?: string) => {
+    noteAgentActivity(userEmail)
     setLocalCells((prev) => prev.filter((c) => c.id !== cellId))
     qc.setQueryData<NotebookWithCells>(['notebook', id], (old) =>
       old ? { ...old, cells: old.cells.filter((c) => c.id !== cellId) } : old,
     )
-  }, [id, qc]), useCallback(() => {
+  }, [id, qc, noteAgentActivity]), useCallback(() => {
     qc.invalidateQueries({ queryKey: ['notebook', id] })
   }, [id, qc]), useCallback((cellId: string, startedAt?: string, userEmail?: string) => {
+    noteAgentActivity(userEmail)
     setRunningCells((prev) => ({ ...prev, [cellId]: startedAt ? new Date(startedAt).getTime() : Date.now() }))
-    // Bring agent-initiated runs into view at start (mirrors the
-    // cell-metadata policy); human runners are already at the cell.
-    if (shouldFlashExecutingCell(userEmail, pendingExecRef.current, cellId)) {
+    // Only scroll to an agent-initiated run when the user follows the agent.
+    if (shouldFlashExecutingCell(userEmail, pendingExecRef.current, cellId) && shouldScroll(userEmail)) {
       flashCell(cellId)
     }
-  }, []), useCallback((data: { running_cells?: Array<{ cell_id: string; started_at: string }> }) => {
+  }, [noteAgentActivity, shouldScroll]), useCallback((data: { running_cells?: Array<{ cell_id: string; started_at: string }> }) => {
     const cells = data.running_cells
     if (cells?.length) {
       setRunningCells((prev) => {
@@ -1426,7 +1443,7 @@ export function NotebookPage() {
               following={following}
               onFollow={(c) => setFollowing({ email: c.email, name: c.name })}
               onUnfollow={() => setFollowing(null)}
-              showAgent={true}
+              showAgent={agentActive}
               onFollowAgent={() => {
                 if (following?.email === 'agent@aether') {
                   setFollowing(null)

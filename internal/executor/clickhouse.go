@@ -94,6 +94,7 @@ func chOptions(cfg models.ConnectorConfig) *clickhouse.Options {
 }
 
 func NewClickHouseExecutor(cfg models.ConnectorConfig) (*ClickHouseExecutor, error) {
+	cfg = expandConnectorConfig(cfg)
 	conn, err := clickhouse.Open(chOptions(cfg))
 	if err != nil {
 		return nil, fmt.Errorf("open: %w", err)

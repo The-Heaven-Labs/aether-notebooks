@@ -30,6 +30,7 @@ type PostgresExecutor struct {
 }
 
 func NewPostgresExecutor(cfg models.ConnectorConfig) (*PostgresExecutor, error) {
+	cfg = expandConnectorConfig(cfg)
 	dsn := fmt.Sprintf("postgres://%s:%s@%s:%d/%s",
 		cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.Database)
 	if cfg.SSLMode != "" {

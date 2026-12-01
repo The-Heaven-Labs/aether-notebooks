@@ -32,6 +32,12 @@ func TestApply(t *testing.T) {
 	if got := req.Header.Get("Authorization"); got != "Custom gateway-auth" {
 		t.Fatalf("expected Authorization applied, got %q", got)
 	}
+	req.Header.Set("X-Env", "before")
+	headers.Apply(req, map[string]string{"x-env": "prefix-${AETHER_TEST_HEADER_SECRET}"})
+	if got := req.Header.Get("X-Env"); got != "prefix-${AETHER_TEST_HEADER_SECRET}" {
+		t.Fatalf("unset placeholder should stay literal, got %q", got)
+	}
+
 	if got := req.Header.Get("X-Title"); got != "Aether" {
 		t.Fatalf("expected normal header applied, got %q", got)
 	}
