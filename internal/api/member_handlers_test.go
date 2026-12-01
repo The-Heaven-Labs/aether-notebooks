@@ -133,3 +133,85 @@ func TestMemberManagement(t *testing.T) {
 		t.Fatalf("remove self: expected 400, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+// #313: the members list should say which groups each person belongs to.
+func TestListMembersIncludesGroups(t *testing.T) {
+	srv := setupTestServer(t)
+	ts := time.Now().UnixNano()
+
+	adminToken := registerAndGetToken(t, srv, fmt.Sprintf("groups-admin-%d@example.com", ts), "Groups Member Org")
+	secondEmail := fmt.Sprintf("groups-second-%d@example.com", ts)
+	registerAndGetToken(t, srv, secondEmail, "Second Groups Org")
+
+	do := func(method, path, token string, body any) *httptest.ResponseRecorder {
+		var reader *bytes.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			reader = bytes.NewReader(raw)
+		} else {
+			reader = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, reader)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := do("POST", "/api/v1/members", adminToken, map[string]string{"email": secondEmail, "role": "non-admin"}); rec.Code != http.StatusNoContent {
+		t.Fatalf("invite member: expected 204, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var secondID string
+	rec := do("GET", "/api/v1/members", adminToken, nil)
+	var members []struct {
+		UserID string `json:"user_id"`
+		Email  string `json:"email"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&members); err != nil {
+		t.Fatalf("decode members: %v", err)
+	}
+	for _, m := range members {
+		if m.Email == secondEmail {
+			secondID = m.UserID
+		}
+	}
+	if secondID == "" {
+		t.Fatalf("second member not listed")
+	}
+
+	rec = do("POST", "/api/v1/groups", adminToken, map[string]any{"name": "analysts"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create group: expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var group struct {
+		ID string `json:"id"`
+	}
+	json.NewDecoder(rec.Body).Decode(&group)
+	if rec := do("POST", "/api/v1/groups/"+group.ID+"/members", adminToken, map[string]string{"user_id": secondID}); rec.Code != http.StatusCreated {
+		t.Fatalf("add group member: expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = do("GET", "/api/v1/members", adminToken, nil)
+	var listed []struct {
+		UserID string `json:"user_id"`
+		Groups []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"groups"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&listed); err != nil {
+		t.Fatalf("decode members with groups: %v", err)
+	}
+	for _, m := range listed {
+		if m.UserID != secondID {
+			continue
+		}
+		if len(m.Groups) != 1 || m.Groups[0].Name != "analysts" {
+			t.Fatalf("expected the second member to list the analysts group, got %+v", m.Groups)
+		}
+		return
+	}
+	t.Fatalf("second member missing from the listing")
+}

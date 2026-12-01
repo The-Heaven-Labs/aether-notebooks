@@ -828,7 +828,12 @@ export function GroupsPage() {
                     )}
                     {!isLoadingGroup && currentMembers.map((m) => (
                       <div key={m.user_id} style={styles.memberRow}>
-                        <span style={styles.memberName}>{m.name || m.email}</span>
+                        <span style={styles.memberName}>
+                          {m.name || m.email}
+                          {m.source === 'sso' && (
+                            <span style={styles.memberSourceBadge} title="Synced from your SSO provider">SSO</span>
+                          )}
+                        </span>
                         <span style={styles.memberEmail}>{m.email}</span>
                         {isAdmin && !isSystem && (
 <button
@@ -1026,6 +1031,19 @@ export function GroupsPage() {
 }
 
 const styles: Record<string, React.CSSProperties> = {
+  memberSourceBadge: {
+    marginLeft: 6,
+    fontSize: 9,
+    fontFamily: 'var(--font-mono)',
+    fontWeight: 700,
+    letterSpacing: '0.05em',
+    color: 'var(--accent)',
+    background: 'var(--accent-light)',
+    border: '1px solid var(--accent)',
+    borderRadius: 3,
+    padding: '0 4px',
+    verticalAlign: 'middle',
+  },
   body: { maxWidth: 860, margin: '0 auto', padding: '32px 40px', width: '100%' },
   header: { marginBottom: 24 },
   title: { fontSize: 22, fontWeight: 700, margin: '0 0 16px 0' },

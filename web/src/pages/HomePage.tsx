@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import { Link, useSearchParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
@@ -20,6 +20,8 @@ import { TwoPanelLayout } from '../components/TwoPanelLayout'
 import { Skeleton } from '../components/Skeleton'
 import { Folder as FolderIcon, BookOpen, Bookmark, LayoutDashboard, Database, Home } from 'lucide-react'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { resolveInitialHomeFolder } from '../utils/homeFolder'
+import { formatFolderPath } from '../utils/folderPath'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -600,25 +602,30 @@ export function HomePage() {
   // from the Retry click until the retry settles.
   const [favoritesRetrying, setFavoritesRetrying] = useState(false)
 
-  // Default to user's home folder if no folder param is set (first mount only)
-  const initialLoad = useRef(true)
+  // Default to user's home folder if no folder param is set. This must keep
+  // waiting while /api/v1/home and the session user load: a cold login renders
+  // before either resolves, and consuming the one-shot flag on mount left the
+  // page at the org root (#315).
+  const homeAppliedRef = useRef(false)
   const { data: homeFolders } = useQuery<Array<{ id: string; name: string; is_home: boolean; owner_id: string }>>({
     queryKey: ['folder-home'],
     queryFn: () => api.get('/api/v1/home'),
   })
 
   useEffect(() => {
-    if (!initialLoad.current) return
-    initialLoad.current = false
-    // The favorites view is folder-independent: setting a home folder here
-    // would rewrite `?fav=1` away on a warm-cache back navigation.
-    if (!favoritesOnly && !folderID && homeFolders && homeFolders.length > 0) {
-      const myHome = homeFolders.find(h => h.owner_id === user?.user_id)
-      if (myHome) {
-        setSearchParams({ folder: myHome.id })
-      }
+    if (homeAppliedRef.current) return
+    const homeID = resolveInitialHomeFolder({
+      folderID,
+      favoritesOnly,
+      homeFolders,
+      userID: user?.user_id,
+    })
+    if (homeID === undefined) return
+    homeAppliedRef.current = true
+    if (homeID) {
+      setSearchParams({ folder: homeID }, { replace: true })
     }
-  }, [folderID, homeFolders, setSearchParams, user?.user_id, favoritesOnly])
+  }, [folderID, favoritesOnly, homeFolders, setSearchParams, user?.user_id])
 
   // Expose home folder ID for Sidebar/TopBar navigation
   useEffect(() => {
@@ -637,6 +644,9 @@ export function HomePage() {
     queryFn: () => api.get(`/api/v1/folders/${folderID}/ancestors`),
     enabled: !!folderID,
   })
+  // Full location of the listed items, shown on row hover (#310). Search
+  // results can span folders, so they are excluded.
+  const locationPath = useMemo(() => formatFolderPath(ancestors), [ancestors])
 
   const { data: members = [] } = useQuery<Array<{ user_id: string; name: string }>>({
     queryKey: ['members'],
@@ -1346,7 +1356,7 @@ export function HomePage() {
                           />
                         </div>
                       ) : (
-                        <button style={s.folderBtn} onClick={() => setSearchParams({ folder: f.id })}>
+                        <button style={s.folderBtn} onClick={() => setSearchParams({ folder: f.id })} title={searchQuery ? undefined : `${locationPath} / ${f.name}`}>
                           <FolderIcon size={16} style={{ color: 'var(--accent)', flexShrink: 0 }} />
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1421,7 +1431,7 @@ export function HomePage() {
                           />
                         </div>
                       ) : (
-                        <Link to={`/notebooks/${nb.id}`} style={s.itemLink} onClick={() => { if (folderID) sessionStorage.setItem('aether_last_folder', folderID) }}>
+                        <Link to={`/notebooks/${nb.id}`} style={s.itemLink} title={searchQuery ? undefined : locationPath} onClick={() => { if (folderID) sessionStorage.setItem('aether_last_folder', folderID) }}>
                           <BookOpen size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <span style={s.itemName}>{nb.title}</span>
@@ -1498,7 +1508,7 @@ export function HomePage() {
                           onClick={(e) => e.stopPropagation()}
                         />
                       </div>
-                      <Link to={`/connectors?edit=${c.id}`} style={s.itemLink}>
+                      <Link to={`/connectors?edit=${c.id}`} style={s.itemLink} title={searchQuery ? undefined : locationPath}>
                         <Database size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1577,7 +1587,7 @@ export function HomePage() {
                           onClick={(e) => e.stopPropagation()}
                         />
                       </div>
-                      <Link to={`/dashboards/${d.id}`} style={s.itemLink} onClick={() => { if (folderID) sessionStorage.setItem('aether_last_folder', folderID) }}>
+                      <Link to={`/dashboards/${d.id}`} style={s.itemLink} title={searchQuery ? undefined : locationPath} onClick={() => { if (folderID) sessionStorage.setItem('aether_last_folder', folderID) }}>
                         <LayoutDashboard size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <span style={s.itemName}>{d.title}</span>

@@ -49,6 +49,8 @@ export interface Cell {
   metadata?: Record<string, unknown>
   agent_updated_at?: string
   duration_ms?: number
+  /** Server timestamp of the cell's last completed run (survives reloads). */
+  last_run_at?: string
   metrics?: {
     connect_time_ms: number
     query_time_ms: number
@@ -421,6 +423,7 @@ export interface Member {
   name: string
   role: string
   joined_at: string
+  groups?: Array<{ id: string; name: string }>
 }
 
 export interface Folder {
@@ -567,6 +570,8 @@ export interface GroupMember {
   user_id: string
   email: string
   name: string
+  /** How the membership was created: admin action, IdP sync, or system. */
+  source?: 'manual' | 'sso' | 'system'
 }
 
 export interface PendingGroupMember {

@@ -917,7 +917,11 @@ export const Cell = memo(function Cell({
                 ⏱ {(metrics.total_time_ms / 1000).toFixed(1)}s
               </span>
             )}
-            {runAt && <span style={styles.footerMuted}>Ran {fmtTime(runAt)}</span>}
+            {runAt && (
+              <span style={styles.footerMuted} title={runAt.toLocaleString()}>
+                Ran <time dateTime={runAt.toISOString()}>{runAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time> ({fmtTime(runAt)})
+              </span>
+            )}
           </div>
         </div>
       )}

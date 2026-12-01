@@ -25,7 +25,7 @@ type BuiltinToolDef struct {
 // builtinSeedRev is the current revision of the builtin catalog: every entry
 // below carries it. Builtin descriptions are platform-managed — a user edit
 // to a builtin's text is overwritten when the catalog revision advances.
-const builtinSeedRev = 4
+const builtinSeedRev = 5
 
 var BuiltinTools = []BuiltinToolDef{
 	{Name: "notebook_create_notebook", Description: "Create a new notebook", HandlerName: "create_notebook", Rev: builtinSeedRev},

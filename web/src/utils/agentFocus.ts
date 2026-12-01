@@ -5,7 +5,9 @@ export function isAgentOrigin(userEmail?: string | null): boolean {
 export type FlashAction = 'queue' | 'flash' | 'none'
 
 export function resolveAgentAwareFlash(opts: { userEmail?: string | null; followsUser: boolean }): FlashAction {
-  if (isAgentOrigin(opts.userEmail)) return 'queue'
+  // Agent activity only moves the viewport when the user explicitly follows
+  // the agent (#318). Nobody is auto-followed.
+  if (isAgentOrigin(opts.userEmail)) return opts.followsUser ? 'queue' : 'none'
   return opts.followsUser ? 'flash' : 'none'
 }
 

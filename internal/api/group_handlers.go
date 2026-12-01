@@ -337,7 +337,7 @@ func (s *Server) handleListGroupMembers(w http.ResponseWriter, r *http.Request) 
 	}
 
 	rows, err := s.db.Pool.Query(ctx,
-		`SELECT u.id, u.email, u.name
+		`SELECT u.id, u.email, u.name, gm.source
 		 FROM group_members gm
 		 JOIN users u ON u.id = gm.user_id
 		 WHERE gm.group_id = $1
@@ -353,7 +353,7 @@ func (s *Server) handleListGroupMembers(w http.ResponseWriter, r *http.Request) 
 	var members []models.GroupMember
 	for rows.Next() {
 		var m models.GroupMember
-		if err := rows.Scan(&m.UserID, &m.Email, &m.Name); err != nil {
+		if err := rows.Scan(&m.UserID, &m.Email, &m.Name, &m.Source); err != nil {
 			writeError(w, http.StatusInternalServerError, "scan failed")
 			return
 		}

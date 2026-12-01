@@ -10,8 +10,11 @@ describe('isAgentOrigin', () => {
 })
 
 describe('resolveAgentAwareFlash', () => {
-  it('queues agent flashes even when the user is not followed', () => {
-    expect(resolveAgentAwareFlash({ userEmail: 'agent@aether', followsUser: false })).toBe('queue')
+  it('does not follow the agent by default (#318)', () => {
+    expect(resolveAgentAwareFlash({ userEmail: 'agent@aether', followsUser: false })).toBe('none')
+  })
+
+  it('queues agent flashes once the user follows the agent', () => {
     expect(resolveAgentAwareFlash({ userEmail: 'agent@aether', followsUser: true })).toBe('queue')
   })
 

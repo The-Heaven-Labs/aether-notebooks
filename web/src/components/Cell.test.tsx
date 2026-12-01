@@ -889,3 +889,28 @@ describe('connector picker provisioner handling', () => {
     expect(await screen.findByTitle('Click to change connector')).toHaveTextContent('Service')
   })
 })
+
+// #282: the footer said "Ran 5m ago" (relative only). The run's absolute time
+// must be visible and machine-readable so it survives copy/assistive reading.
+describe('cell run timestamp', () => {
+  it('renders the absolute run time as a <time> element', () => {
+    const runAt = new Date('2026-12-01T14:32:05Z')
+    const { container } = renderWithProviders(
+      <Suspense fallback={null}>
+        <Cell
+          cell={makeMarkdownCell('hello')}
+          connectors={[]}
+          notebookId="nb-1"
+          onRun={vi.fn()}
+          onDelete={vi.fn()}
+          onSourceChange={vi.fn()}
+          onAssignConnector={vi.fn()}
+          runAt={runAt}
+        />
+      </Suspense>,
+    )
+    const time = container.querySelector('time')
+    expect(time).not.toBeNull()
+    expect(time?.getAttribute('datetime')).toBe(runAt.toISOString())
+  })
+})

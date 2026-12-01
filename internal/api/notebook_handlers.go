@@ -440,7 +440,7 @@ func (s *Server) handleGetNotebook(w http.ResponseWriter, r *http.Request) {
 		`SELECT id, notebook_id, position, type, language, connector_id, source, outputs,
 		        source_visible, outputs_hidden, cell_collapsed, slide_break, parameters, COALESCE(title,''), COALESCE(slug,''), "limit",
 		        COALESCE(metadata, '{}'), duration_ms, created_at, updated_at, agent_updated_at,
-		        pg_column_size(outputs)
+		        last_run_at, pg_column_size(outputs)
 		 FROM cells WHERE notebook_id = $1 ORDER BY position ASC`,
 		nbID,
 	)
@@ -459,10 +459,11 @@ func (s *Server) handleGetNotebook(w http.ResponseWriter, r *http.Request) {
 		var cellLimit *int
 		var durationMs *int
 		var agentUpdatedAt *time.Time
+		var lastRunAt *time.Time
 		var outputBytes int64
 		if err := cellRows.Scan(&c.ID, &c.NotebookID, &c.Position, &c.Type, &lang, &connID, &c.Source, &outputs,
 			&c.SourceVisible, &c.OutputsHidden, &c.CellCollapsed, &c.SlideBreak, &cellParams, &c.Title, &c.Slug, &cellLimit,
-			&c.Metadata, &durationMs, &c.CreatedAt, &c.UpdatedAt, &agentUpdatedAt, &outputBytes); err != nil {
+			&c.Metadata, &durationMs, &c.CreatedAt, &c.UpdatedAt, &agentUpdatedAt, &lastRunAt, &outputBytes); err != nil {
 			writeError(w, http.StatusInternalServerError, "scan cell failed")
 			return
 		}
@@ -476,6 +477,7 @@ func (s *Server) handleGetNotebook(w http.ResponseWriter, r *http.Request) {
 			c.Limit = cellLimit
 		}
 		c.AgentUpdatedAt = agentUpdatedAt
+		c.LastRunAt = lastRunAt
 		c.DurationMs = durationMs
 		if inlineAll || inlineBudget <= 0 || runningBytes+outputBytes <= inlineBudget {
 			c.Outputs = outputs

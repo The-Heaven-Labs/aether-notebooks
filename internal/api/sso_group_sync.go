@@ -93,7 +93,7 @@ func SyncSSOGroups(ctx context.Context, pool *pgxpool.Pool, logger *audit.Logger
 		}
 
 		tag, err := pool.Exec(ctx,
-			`INSERT INTO group_members (group_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+			`INSERT INTO group_members (group_id, user_id, source) VALUES ($1, $2, 'sso') ON CONFLICT DO NOTHING`,
 			groupID, userID,
 		)
 		if err != nil {
@@ -125,7 +125,7 @@ func SyncSSOGroups(ctx context.Context, pool *pgxpool.Pool, logger *audit.Logger
 
 	for _, groupID := range staleGroups {
 		tag, err := pool.Exec(ctx,
-			`DELETE FROM group_members WHERE group_id=$1 AND user_id=$2`,
+			`DELETE FROM group_members WHERE group_id=$1 AND user_id=$2 AND source='sso'`,
 			groupID, userID,
 		)
 		if err != nil {

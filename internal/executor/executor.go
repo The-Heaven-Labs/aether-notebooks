@@ -5,6 +5,8 @@ package executor
 import (
 	"context"
 	"fmt"
+	"github.com/the-heaven-labs/aether/internal/envsubst"
+	"github.com/the-heaven-labs/aether/internal/models"
 	"reflect"
 	"strconv"
 	"strings"
@@ -212,4 +214,15 @@ func (a *rowAccumulator) result(columns []Column) *ResultSet {
 		rs.Bytes = a.bytes
 	}
 	return rs
+}
+
+// expandConnectorConfig resolves ${NAME} placeholders from the process
+// environment in the credential fields a connector executes with (#314).
+func expandConnectorConfig(cfg models.ConnectorConfig) models.ConnectorConfig {
+	cfg.Host = envsubst.Apply(cfg.Host)
+	cfg.User = envsubst.Apply(cfg.User)
+	cfg.Password = envsubst.Apply(cfg.Password)
+	cfg.Database = envsubst.Apply(cfg.Database)
+	cfg.SSLMode = envsubst.Apply(cfg.SSLMode)
+	return cfg
 }

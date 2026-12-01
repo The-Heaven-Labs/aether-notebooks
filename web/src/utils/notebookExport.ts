@@ -1,5 +1,6 @@
 import type { Cell, Notebook, ResultSet } from '../types'
 import type { ChartConfig } from '../charts/types'
+import { getToken } from '../api/client'
 
 interface NotebookWithCells extends Notebook {
   cells: Cell[]
@@ -381,7 +382,59 @@ function renderOutputs(cell: Cell): { html: string; height: number } {
   return { html: `<div class="cell-output" data-dbg="${escapeHtml(dbg)}">${renderTable(rs)}</div>`, height: 0 }
 }
 
-function renderCell(cell: Cell, index: number): string {
+const IMAGE_RE = /!\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)|<img\b[^>]*\bsrc=["']([^"']+)["']/gi
+
+/** Image sources referenced by a markdown cell (markdown and inline HTML), in source order. */
+export function extractMarkdownImageUrls(source: string): string[] {
+  const urls: string[] = []
+  const seen = new Set<string>()
+  for (const match of source.matchAll(IMAGE_RE)) {
+    const url = match[1] ?? match[2]
+    if (url && !seen.has(url)) { seen.add(url); urls.push(url) }
+  }
+  return urls
+}
+
+/** Fetches an image and returns it as a data URL; null when it cannot load. */
+async function fetchAsDataUrl(url: string): Promise<string | null> {
+  try {
+    const absolute = new URL(url, window.location.origin)
+    const token = getToken()
+    const headers = absolute.origin === window.location.origin && token
+      ? { Authorization: `Bearer ${token}` }
+      : undefined
+    const res = await fetch(absolute.toString(), headers ? { headers } : undefined)
+    if (!res.ok) return null
+    const blob = await res.blob()
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.onerror = () => reject(reader.error)
+      reader.readAsDataURL(blob)
+    })
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Rewrites image references in a markdown cell to self-contained data URLs so
+ * an exported HTML file still shows them outside the app (#280). Unloadable
+ * images are left untouched.
+ */
+export async function inlineMarkdownImages(source: string): Promise<string> {
+  const urls = extractMarkdownImageUrls(source)
+  if (urls.length === 0) return source
+  let out = source
+  for (const url of urls) {
+    if (url.startsWith('data:')) continue
+    const dataUrl = await fetchAsDataUrl(url)
+    if (dataUrl) out = out.split(url).join(dataUrl)
+  }
+  return out
+}
+
+function renderCell(cell: Cell, index: number, markdownSource?: string): string {
   const isCode = cell.type === 'code'
   const accent = isCode ? 'var(--accent)' : 'var(--success)'
 
@@ -400,7 +453,8 @@ function renderCell(cell: Cell, index: number): string {
     body += `<div class="cell-source"><pre><code>${escapeHtml(cell.source)}</code></pre></div>`
   }
   if (!isCode && cell.source) {
-    body += `<div class="markdown-body"><script type="text/plain">${cell.source.replace(/<\/script>/gi, '<\\/script>')}<\/script></div>`
+    const markdown = markdownSource ?? cell.source
+    body += `<div class="markdown-body"><script type="text/plain">${markdown.replace(/<\/script>/gi, '<\\/script>')}<\/script></div>`
   }
   const { html } = renderOutputs(cell)
   body += html
@@ -508,8 +562,10 @@ document.querySelectorAll('script[data-chart-for]').forEach(function(script) {
 })();
 `
 
-function generateHTML(notebook: NotebookWithCells): string {
-  const cellsHtml = notebook.cells.map((cell, i) => renderCell(cell, i)).join('\n')
+async function generateHTML(notebook: NotebookWithCells): Promise<string> {
+  const inlinedSources = await Promise.all(notebook.cells.map((cell) =>
+    cell.type === 'text' && cell.source ? inlineMarkdownImages(cell.source) : Promise.resolve(cell.source)))
+  const cellsHtml = notebook.cells.map((cell, i) => renderCell(cell, i, inlinedSources[i])).join('\n')
   const isDark = document.documentElement.getAttribute('data-theme') === 'dark'
 
   return `<!DOCTYPE html>
@@ -544,8 +600,8 @@ document.querySelectorAll('.markdown-body script[type="text/plain"]').forEach(fu
 </html>`
 }
 
-export function exportNotebookHTML(notebook: NotebookWithCells): void {
-  const html = generateHTML(notebook)
+export async function exportNotebookHTML(notebook: NotebookWithCells): Promise<void> {
+  const html = await generateHTML(notebook)
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')

@@ -7,12 +7,18 @@ import (
 	"github.com/the-heaven-labs/aether/internal/audit"
 )
 
+type memberGroup struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 type memberResponse struct {
-	UserID   string    `json:"user_id"`
-	Email    string    `json:"email"`
-	Name     string    `json:"name"`
-	Role     string    `json:"role"`
-	JoinedAt time.Time `json:"joined_at"`
+	UserID   string        `json:"user_id"`
+	Email    string        `json:"email"`
+	Name     string        `json:"name"`
+	Role     string        `json:"role"`
+	JoinedAt time.Time     `json:"joined_at"`
+	Groups   []memberGroup `json:"groups"`
 }
 
 // @Summary List members
@@ -48,11 +54,43 @@ func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "scan failed")
 			return
 		}
+		m.Groups = []memberGroup{}
 		members = append(members, m)
 	}
 	if members == nil {
 		members = []memberResponse{}
 	}
+
+	// Group memberships for everyone in one query (no per-member round trips).
+	groupRows, err := s.db.Pool.Query(ctx,
+		`SELECT gm.user_id, g.id, COALESCE(NULLIF(g.display_name, ''), g.name)
+		 FROM group_members gm
+		 JOIN groups g ON g.id = gm.group_id
+		 WHERE g.org_id = $1 AND g.source <> 'system'
+		 ORDER BY g.name`,
+		claims.OrgID,
+	)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query failed")
+		return
+	}
+	defer groupRows.Close()
+	byUser := map[string][]memberGroup{}
+	for groupRows.Next() {
+		var userID string
+		var group memberGroup
+		if err := groupRows.Scan(&userID, &group.ID, &group.Name); err != nil {
+			writeError(w, http.StatusInternalServerError, "scan failed")
+			return
+		}
+		byUser[userID] = append(byUser[userID], group)
+	}
+	for i := range members {
+		if groups, ok := byUser[members[i].UserID]; ok {
+			members[i].Groups = groups
+		}
+	}
+
 	writeJSON(w, http.StatusOK, members)
 }
 

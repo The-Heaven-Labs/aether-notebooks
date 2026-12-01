@@ -253,7 +253,7 @@ func (s *Server) handleExecuteCell(w http.ResponseWriter, r *http.Request) {
 		errTotalTime := time.Since(startTime).Milliseconds()
 		errOutput := models.Output{Type: "error", Data: map[string]string{"message": errMsg}}
 		outJSON, _ := json.Marshal([]models.Output{errOutput})
-		s.db.Pool.Exec(bgCtx, "UPDATE cells SET outputs = $1, duration_ms = $2, updated_at = NOW() WHERE id = $3", outJSON, errTotalTime, cellID)
+		s.db.Pool.Exec(bgCtx, "UPDATE cells SET outputs = $1, duration_ms = $2, last_run_at = NOW(), updated_at = NOW() WHERE id = $3", outJSON, errTotalTime, cellID)
 		s.hub.Broadcast(nbID, map[string]any{"type": "cell_output", "cell_id": cellID, "outputs": []models.Output{errOutput}, "user_email": s.userEmail(bgCtx, claims.UserID)})
 		s.hub.Broadcast(nbID, map[string]any{"type": "cell_cancelled", "cell_id": cellID})
 		status := http.StatusUnprocessableEntity
@@ -277,7 +277,7 @@ func (s *Server) handleExecuteCell(w http.ResponseWriter, r *http.Request) {
 	cellOutputs := []models.Output{tableOutput}
 	outJSON, _ := json.Marshal(cellOutputs)
 	totalTime := time.Since(startTime).Milliseconds()
-	s.db.Pool.Exec(bgCtx, "UPDATE cells SET outputs = $1, duration_ms = $2, updated_at = NOW() WHERE id = $3", outJSON, totalTime, cellID)
+	s.db.Pool.Exec(bgCtx, "UPDATE cells SET outputs = $1, duration_ms = $2, last_run_at = NOW(), updated_at = NOW() WHERE id = $3", outJSON, totalTime, cellID)
 	s.hub.Broadcast(nbID, map[string]any{"type": "cell_output", "cell_id": cellID, "outputs": cellOutputs, "user_email": s.userEmail(bgCtx, claims.UserID)})
 	renderTime := time.Since(renderStart).Milliseconds()
 

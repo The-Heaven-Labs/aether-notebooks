@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/the-heaven-labs/aether/internal/envsubst"
 	"io"
 	"math"
 	"net/http"
@@ -157,9 +158,9 @@ type TokenBreakdown struct {
 
 func NewLLMClient(baseURL, model string, apiKey []byte, defaultParams map[string]any, customHeaders map[string]any, headerSecrets []string) *LLMClient {
 	return &LLMClient{
-		baseURL:       baseURL,
+		baseURL:       envsubst.Apply(baseURL),
 		model:         model,
-		apiKey:        apiKey,
+		apiKey:        []byte(envsubst.Apply(string(apiKey))),
 		defaultParams: defaultParams,
 		customHeaders: customHeaders,
 		headerSecrets: headerSecrets,

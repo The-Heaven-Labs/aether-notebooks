@@ -136,6 +136,9 @@ func TestGroupCRUD(t *testing.T) {
 	if len(members) != 1 {
 		t.Errorf("expected 1 member, got %d", len(members))
 	}
+	if first, _ := members[0].(map[string]any); first["source"] != "manual" {
+		t.Errorf("expected source=manual for a directly added member, got %v", first["source"])
+	}
 
 	// Remove member
 	req4 := httptest.NewRequest("DELETE", "/api/v1/groups/"+groupID+"/members/"+userID, nil)

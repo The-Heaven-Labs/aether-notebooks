@@ -942,6 +942,13 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 	var estimatedToolCalls, estimatedToolResults int
 
 	var llmErrorCount int
+	// Providers cut a completion off at the output-token cap with
+	// finish_reason=length. Treating that as a finished answer is what made the
+	// agent look like it stopped mid-task (#308); stitch the pieces together
+	// and ask it to continue, with a hard cap so a runaway loop cannot spin.
+	const maxAutoContinues = 3
+	autoContinues := 0
+	var continuationPrefix strings.Builder
 	for turn := 0; turn < maxTurns; turn++ {
 		turnStart := time.Now()
 		slog.Debug("engine: calling LLM", "session_id", sessionID, "turn", turn, "msgs", len(chatMsgs), "tools", len(toolsList))
@@ -1100,6 +1107,22 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 		reasoningContent := choice.Message.ReasoningContent
 
 		if len(toolCalls) == 0 {
+			if choice.FinishReason == "length" && text != "" && autoContinues < maxAutoContinues {
+				autoContinues++
+				continuationPrefix.WriteString(text)
+				chatMsgs = append(chatMsgs,
+					ChatMessage{Role: "assistant", Content: text},
+					ChatMessage{Role: "user", Content: "Your previous message was cut off by the output length limit. Continue exactly where you stopped, without repeating what you already wrote."},
+				)
+				if onEvent != nil {
+					onEvent(EngineEvent{Type: "llm_continue", Attempt: autoContinues, MaxAttempts: maxAutoContinues})
+				}
+				continue
+			}
+			text = continuationPrefix.String() + text
+			if choice.FinishReason == "length" {
+				text += "\n\n_(Response stopped at the output length limit.)_"
+			}
 			if text == "" {
 				text = "I wasn't able to generate a response. Could you rephrase your request?"
 			}
@@ -1242,6 +1265,9 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 				OrgRole:       orgRole,
 				NotebookID:    session.NotebookID,
 				SessionID:     sessionID,
+				Actor:         "agent",
+				AgentID:       agent.ID,
+				AgentName:     agent.Name,
 				DB:            e.pool,
 				BaseURL:       e.linkBase(),
 				TurnCount:     turn,

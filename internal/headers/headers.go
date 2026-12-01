@@ -6,6 +6,7 @@ package headers
 
 import (
 	"fmt"
+	"github.com/the-heaven-labs/aether/internal/envsubst"
 	"net/http"
 	"regexp"
 	"strings"
@@ -42,7 +43,7 @@ func Apply(req *http.Request, values map[string]string) {
 		if reserved[strings.ToLower(name)] {
 			continue
 		}
-		req.Header.Set(name, value)
+		req.Header.Set(name, envsubst.Apply(value))
 	}
 }
 
