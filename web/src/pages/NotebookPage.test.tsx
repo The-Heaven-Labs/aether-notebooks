@@ -250,6 +250,28 @@ describe('NotebookPage cell connector inheritance', () => {
   })
 })
 
+describe('NotebookPage loading state', () => {
+  test('shows a loading template with no edit controls until the notebook resolves', async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    server.use(
+      http.get('/api/v1/notebooks/nb-1', async () => {
+        await gate
+        return HttpResponse.json(NOTEBOOK)
+      }),
+    )
+    renderNotebook()
+
+    expect(await screen.findByRole('status', { name: /loading notebook/i })).toBeInTheDocument()
+    // No cell/editor chrome is interactive before the payload arrives (#309).
+    expect(screen.queryByRole('button', { name: 'Run cell-1' })).toBeNull()
+    expect(screen.queryByTestId('cell-cell-1')).toBeNull()
+
+    release()
+    expect(await screen.findByTestId('cell-cell-1')).toBeInTheDocument()
+  })
+})
+
 describe('NotebookPage cell source stability', () => {
   test('an unrelated cell_updated broadcast does not revert an already-saved cell', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })

@@ -1277,7 +1277,7 @@ export function NotebookPage() {
 
   if (isLoading) return (
     <AppShell noPadding>
-      <div style={{ padding: '32px 40px' }}>
+      <div role="status" aria-label="Loading notebook" style={{ padding: '32px 40px' }}>
         <Skeleton width={120} height={14} style={{ marginBottom: 16 }} />
         <Skeleton width={400} height={32} style={{ marginBottom: 8 }} />
         <Skeleton width={300} height={16} style={{ marginBottom: 32 }} />
@@ -1704,7 +1704,7 @@ export function NotebookPage() {
                             onDuplicate={readOnly ? undefined : stableDuplicate}
                             running={runningCells[cell.id] ?? false}
                             saveState={cellSaveState[cell.id]}
-                            runAt={cellRunAt[cell.id]}
+                            runAt={cellRunAt[cell.id] ?? (cell.last_run_at ? new Date(cell.last_run_at) : undefined)}
                             metrics={cell.metrics}
                             routing={cellRouting[cell.id]}
                             onUpdateCellMeta={readOnly ? undefined : updateCellMeta}

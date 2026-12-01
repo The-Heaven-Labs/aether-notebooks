@@ -20,6 +20,7 @@ import { TwoPanelLayout } from '../components/TwoPanelLayout'
 import { Skeleton } from '../components/Skeleton'
 import { Folder as FolderIcon, BookOpen, Bookmark, LayoutDashboard, Database, Home } from 'lucide-react'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { resolveInitialHomeFolder } from '../utils/homeFolder'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -600,25 +601,30 @@ export function HomePage() {
   // from the Retry click until the retry settles.
   const [favoritesRetrying, setFavoritesRetrying] = useState(false)
 
-  // Default to user's home folder if no folder param is set (first mount only)
-  const initialLoad = useRef(true)
+  // Default to user's home folder if no folder param is set. This must keep
+  // waiting while /api/v1/home and the session user load: a cold login renders
+  // before either resolves, and consuming the one-shot flag on mount left the
+  // page at the org root (#315).
+  const homeAppliedRef = useRef(false)
   const { data: homeFolders } = useQuery<Array<{ id: string; name: string; is_home: boolean; owner_id: string }>>({
     queryKey: ['folder-home'],
     queryFn: () => api.get('/api/v1/home'),
   })
 
   useEffect(() => {
-    if (!initialLoad.current) return
-    initialLoad.current = false
-    // The favorites view is folder-independent: setting a home folder here
-    // would rewrite `?fav=1` away on a warm-cache back navigation.
-    if (!favoritesOnly && !folderID && homeFolders && homeFolders.length > 0) {
-      const myHome = homeFolders.find(h => h.owner_id === user?.user_id)
-      if (myHome) {
-        setSearchParams({ folder: myHome.id })
-      }
+    if (homeAppliedRef.current) return
+    const homeID = resolveInitialHomeFolder({
+      folderID,
+      favoritesOnly,
+      homeFolders,
+      userID: user?.user_id,
+    })
+    if (homeID === undefined) return
+    homeAppliedRef.current = true
+    if (homeID) {
+      setSearchParams({ folder: homeID }, { replace: true })
     }
-  }, [folderID, homeFolders, setSearchParams, user?.user_id, favoritesOnly])
+  }, [folderID, favoritesOnly, homeFolders, setSearchParams, user?.user_id])
 
   // Expose home folder ID for Sidebar/TopBar navigation
   useEffect(() => {

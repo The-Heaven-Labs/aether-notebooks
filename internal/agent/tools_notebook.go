@@ -965,7 +965,7 @@ func executeCell(ctx *ToolContext, db *pgxpool.Pool, notebookID, cellID string, 
 			persistCtx, cancel = context.WithTimeout(context.Background(), persistFallbackTimeout)
 			defer cancel()
 		}
-		db.Exec(persistCtx, "UPDATE cells SET outputs = $1, duration_ms = $2, updated_at = NOW() WHERE id = $3", outJSON, durationMs, cellID)
+		db.Exec(persistCtx, "UPDATE cells SET outputs = $1, duration_ms = $2, last_run_at = NOW(), updated_at = NOW() WHERE id = $3", outJSON, durationMs, cellID)
 	}
 
 	// The cell's own LIMIT bounds the preview; a routed service with a smaller

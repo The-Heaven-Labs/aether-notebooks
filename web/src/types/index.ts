@@ -49,6 +49,8 @@ export interface Cell {
   metadata?: Record<string, unknown>
   agent_updated_at?: string
   duration_ms?: number
+  /** Server timestamp of the cell's last completed run (survives reloads). */
+  last_run_at?: string
   metrics?: {
     connect_time_ms: number
     query_time_ms: number

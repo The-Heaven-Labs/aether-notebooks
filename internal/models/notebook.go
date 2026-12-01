@@ -46,6 +46,7 @@ type Cell struct {
 	DurationMs     *int            `json:"duration_ms,omitempty"`
 	CreatedAt      time.Time       `json:"created_at"`
 	UpdatedAt      time.Time       `json:"updated_at"`
+	LastRunAt      *time.Time      `json:"last_run_at,omitempty"`
 	AgentUpdatedAt *time.Time      `json:"agent_updated_at,omitempty"`
 }
 
