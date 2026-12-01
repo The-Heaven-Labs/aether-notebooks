@@ -98,8 +98,9 @@ describe('AgentPanel session sharing', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Share this session/ }))
 
     const dialog = await screen.findByRole('dialog', { name: /permissions/i })
-    await within(dialog).findByRole('combobox', { name: 'Notebook' })
-    expect(within(dialog).getByRole('combobox', { name: 'Notebook' })).toHaveValue('nb-1')
+    const notebookSelect = await within(dialog).findByRole('combobox', { name: 'Notebook' })
+    // The selected workbook value lands once the notebook list resolves.
+    await waitFor(() => expect(notebookSelect).toHaveValue('nb-1'))
     expect(within(dialog).getByText('Anyone who can view this notebook')).toBeInTheDocument()
   })
 
