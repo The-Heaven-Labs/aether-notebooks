@@ -388,6 +388,32 @@ func TestStarterNotebookHealsMalformedStoredID(t *testing.T) {
 	require.False(t, second.Created)
 }
 
+func TestStarterNotebookPreservesUnknownTopLevelKeys(t *testing.T) {
+	srv := setupTestServer(t)
+	const email = "starter-unknown-keys@example.com"
+	token := registerAndGetToken(t, srv, email, "Starter Org")
+	_, err := srv.DB().Pool.Exec(context.Background(),
+		`UPDATE users SET onboarding = '{"version":1,"tours":{},"future_key":{"n":1}}'::jsonb WHERE email = $1`,
+		email)
+	require.NoError(t, err)
+
+	code, starter := postStarter(t, srv, token)
+	require.Equal(t, http.StatusOK, code)
+	require.True(t, starter.Created)
+
+	var raw []byte
+	require.NoError(t, srv.DB().Pool.QueryRow(context.Background(),
+		`SELECT onboarding FROM users WHERE email = $1`, email).Scan(&raw))
+	var stored map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &stored))
+	require.Contains(t, stored, "future_key")
+	require.JSONEq(t, `{"n":1}`, string(stored["future_key"]))
+
+	var doc onboardingState
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	require.Equal(t, starter.NotebookID, doc.StarterNotebookID)
+}
+
 func TestStarterNotebookRejectsUndecodableDocument(t *testing.T) {
 	srv := setupTestServer(t)
 	token := registerAndGetToken(t, srv, "starter-corrupt@example.com", "Starter Org")

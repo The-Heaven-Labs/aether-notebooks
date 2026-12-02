@@ -218,18 +218,71 @@ func TestOnboardingPatchRejectsOversizedBody(t *testing.T) {
 	require.Empty(t, doc.Tours)
 }
 
-func TestOnboardingVersionPinned(t *testing.T) {
+func TestOnboardingNewerDocumentIsRefused(t *testing.T) {
 	const email = "onboarding-version@example.com"
 	srv := setupTestServer(t)
 	token := registerAndGetToken(t, srv, email, "Onboarding Org")
-	seedOnboarding(t, srv, email, `{"version":99,"tours":{}}`)
+	const newer = `{"version":2,"legacy":false,"tours":{"notebook":{"status":"seen","step":3}},"future_key":true}`
+	seedOnboarding(t, srv, email, newer)
 
-	_, doc := doOnboarding(t, srv, token, http.MethodGet, "")
-	require.Equal(t, 1, doc.Version)
-
-	code, doc := doOnboarding(t, srv, token, http.MethodPatch, `{"checklist_dismissed":true}`)
+	// GET stays readable; this build pins the version it serves.
+	code, doc := doOnboarding(t, srv, token, http.MethodGet, "")
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, 1, doc.Version)
+
+	// A write from an older replica must never downgrade a newer document.
+	rec := doOnboardingHTTP(t, srv, token, http.MethodPatch, `{"checklist_dismissed":true}`)
+	require.Equal(t, http.StatusConflict, rec.Code)
+	require.Contains(t, rec.Body.String(), "onboarding document is newer")
+
+	var stored string
+	require.NoError(t, srv.DB().Pool.QueryRow(context.Background(),
+		`SELECT onboarding::text FROM users WHERE email = $1`, email).Scan(&stored))
+	require.JSONEq(t, newer, stored)
+}
+
+// TestOnboardingPatchPreservesUnknownKeys pins that a write from this build
+// never drops keys a newer build added to the document.
+func TestOnboardingPatchPreservesUnknownKeys(t *testing.T) {
+	const email = "onboarding-unknown-keys@example.com"
+	srv := setupTestServer(t)
+	token := registerAndGetToken(t, srv, email, "Onboarding Org")
+	seedOnboarding(t, srv, email,
+		`{"version":1,"tours":{},"future_panel":{"enabled":true},"newer_list":[1,2]}`)
+
+	code, _ := doOnboarding(t, srv, token, http.MethodPatch, `{"tour":"files","status":"seen"}`)
+	require.Equal(t, http.StatusOK, code)
+
+	var stored map[string]json.RawMessage
+	var raw []byte
+	require.NoError(t, srv.DB().Pool.QueryRow(context.Background(),
+		`SELECT onboarding FROM users WHERE email = $1`, email).Scan(&raw))
+	require.NoError(t, json.Unmarshal(raw, &stored))
+	require.Contains(t, stored, "future_panel")
+	require.JSONEq(t, `{"enabled":true}`, string(stored["future_panel"]))
+	require.Contains(t, stored, "newer_list")
+	require.JSONEq(t, `[1,2]`, string(stored["newer_list"]))
+
+	var doc onboardingState
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	require.Equal(t, "seen", doc.Tours["files"].Status)
+}
+
+// TestOnboardingCorruptDocumentReadsAsLegacy pins that a corrupt row is served
+// as legacy rather than looking like a brand-new account (which would re-run
+// the first-run flow).
+func TestOnboardingCorruptDocumentReadsAsLegacy(t *testing.T) {
+	const email = "onboarding-corrupt-read@example.com"
+	srv := setupTestServer(t)
+	token := registerAndGetToken(t, srv, email, "Onboarding Org")
+	seedOnboarding(t, srv, email, `{"version":1,"legacy":{"future":true},"tours":{}}`)
+
+	code, doc := doOnboarding(t, srv, token, http.MethodGet, "")
+	require.Equal(t, http.StatusOK, code)
+	require.True(t, doc.Legacy)
+	require.Equal(t, 1, doc.Version)
+	require.NotNil(t, doc.Tours)
+	require.Empty(t, doc.Tours)
 }
 
 func TestOnboardingPatchRejectsUndecodableDocument(t *testing.T) {

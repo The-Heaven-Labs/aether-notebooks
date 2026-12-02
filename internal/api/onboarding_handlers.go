@@ -58,12 +58,71 @@ func decodeOnboarding(raw []byte) (onboardingDoc, error) {
 	return doc, nil
 }
 
+// errOnboardingNewer marks a stored document written by a newer build. Writers
+// refuse it rather than overwrite fields they do not understand.
+var errOnboardingNewer = errors.New("onboarding document is newer")
+
+// decodeOnboardingForWrite decodes the stored document and refuses one whose
+// recorded version is newer than this build understands, so an older replica
+// cannot downgrade a newer document. Every caller decodes before merging.
+func decodeOnboardingForWrite(raw []byte) (onboardingDoc, error) {
+	doc, err := decodeOnboarding(raw)
+	if err != nil {
+		return doc, err
+	}
+	if len(raw) == 0 {
+		return doc, nil
+	}
+	var stored struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return onboardingDoc{}, err
+	}
+	if stored.Version > onboardingVersion {
+		return onboardingDoc{}, errOnboardingNewer
+	}
+	return doc, nil
+}
+
+// encodeOnboardingMerged overlays the fields this build owns on the raw stored
+// document, keeping every unknown top-level key a newer build may have written.
+func encodeOnboardingMerged(raw []byte, doc onboardingDoc) ([]byte, error) {
+	merged := map[string]json.RawMessage{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &merged); err != nil {
+			return nil, err
+		}
+		if merged == nil {
+			merged = map[string]json.RawMessage{}
+		}
+	}
+	encoded, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	var known map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &known); err != nil {
+		return nil, err
+	}
+	for k, v := range known {
+		merged[k] = v
+	}
+	return json.Marshal(merged)
+}
+
 // normalizeOnboarding is the lenient read path: anything unparseable degrades
-// to the empty document, because GET must keep working on a corrupt row.
+// to a legacy document, because GET must keep working on a corrupt row and the
+// client must never mistake corruption for a brand-new account (which would
+// re-run the first-run flow).
 func normalizeOnboarding(raw []byte) onboardingDoc {
 	doc, err := decodeOnboarding(raw)
 	if err != nil {
-		return emptyOnboarding()
+		return onboardingDoc{
+			Version: onboardingVersion,
+			Legacy:  true,
+			Tours:   map[string]onboardingTour{},
+		}
 	}
 	return doc
 }
@@ -176,7 +235,11 @@ func (s *Server) handlePatchOnboarding(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load onboarding")
 		return
 	}
-	doc, err := decodeOnboarding(raw)
+	doc, err := decodeOnboardingForWrite(raw)
+	if errors.Is(err, errOnboardingNewer) {
+		writeError(w, http.StatusConflict, "onboarding document is newer")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load onboarding")
 		return
@@ -207,7 +270,7 @@ func (s *Server) handlePatchOnboarding(w http.ResponseWriter, r *http.Request) {
 		doc.ChecklistDismissed = *req.ChecklistDismissed
 	}
 
-	encoded, err := json.Marshal(doc)
+	encoded, err := encodeOnboardingMerged(raw, doc)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to encode onboarding")
 		return

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -64,7 +63,11 @@ func (s *Server) handleCreateStarterNotebook(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusInternalServerError, "failed to create starter notebook")
 		return
 	}
-	doc, err := decodeOnboarding(raw)
+	doc, err := decodeOnboardingForWrite(raw)
+	if errors.Is(err, errOnboardingNewer) {
+		writeError(w, http.StatusConflict, "onboarding document is newer")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load onboarding")
 		return
@@ -156,7 +159,7 @@ func (s *Server) handleCreateStarterNotebook(w http.ResponseWriter, r *http.Requ
 	}
 
 	doc.StarterNotebookID = notebookID
-	encoded, err := json.Marshal(doc)
+	encoded, err := encodeOnboardingMerged(raw, doc)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to record starter notebook")
 		return
