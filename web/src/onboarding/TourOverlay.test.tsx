@@ -240,6 +240,55 @@ describe('TourOverlay', () => {
     }
   })
 
+  it('resolves an anchor that appears after the step mounts', async () => {
+    const { container } = render(<TourOverlay {...baseProps} />)
+    const doc = container.ownerDocument
+    // Let every measurement scheduled by the mount run first, so only the
+    // late-arrival path can resolve the anchor.
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+    expect(doc.querySelector('[data-tour-cutout]')).toBeNull()
+
+    const el = appendAnchor('sidebar.files', 100, 40, 200, 40)
+    try {
+      const cutout = await waitFor(() => {
+        const node = doc.querySelector<HTMLElement>('[data-tour-cutout]')
+        expect(node).not.toBeNull()
+        return node!
+      })
+      // The appended rect (200x40) plus CUTOUT_PADDING (6) on each side.
+      expect(cutout.style.width).toBe('212px')
+      expect(cutout.style.height).toBe('52px')
+    } finally {
+      el.remove()
+    }
+  })
+
+  it('re-arms the size watcher when an anchor resolves late', async () => {
+    const original = globalThis.ResizeObserver
+    const observed: Element[] = []
+    class FakeResizeObserver {
+      observe = (target: Element) => { observed.push(target) }
+      unobserve = () => {}
+      disconnect = () => {}
+    }
+    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
+    const { container } = render(<TourOverlay {...baseProps} />)
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+    // No anchor at mount, so nothing is watched yet.
+    expect(observed).toHaveLength(0)
+
+    const el = appendAnchor('sidebar.files', 100, 40, 200, 40)
+    try {
+      await waitFor(() => {
+        expect(container.ownerDocument.querySelector('[data-tour-cutout]')).not.toBeNull()
+      })
+      await waitFor(() => expect(observed).toContain(el))
+    } finally {
+      el.remove()
+      globalThis.ResizeObserver = original
+    }
+  })
+
   it('draws the cutout and reticle around an anchored element', async () => {
     const el = appendAnchor('sidebar.files')
     try {

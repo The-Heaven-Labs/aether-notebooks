@@ -347,16 +347,16 @@ describe('NotebookPage hash deep-link', () => {
 describe('NotebookPage tour hooks', () => {
   let events: string[] = []
   let unsubscribe: () => void = () => {}
-  let cellPosts = 0
+  let posts: Array<Record<string, unknown>> = []
 
   beforeEach(() => {
     events = []
-    cellPosts = 0
+    posts = []
     unsubscribe = subscribeTourEvents(e => events.push(e))
     server.use(
       http.post('/api/v1/notebooks/:id/cells', async ({ request }) => {
-        cellPosts++
         const body = await request.json() as { type: string; position?: number }
+        posts.push({ ...body })
         return HttpResponse.json({
           ...CELL_1, id: 'cell-new', type: body.type, source: '', position: body.position ?? 0,
         })
@@ -366,29 +366,34 @@ describe('NotebookPage tour hooks', () => {
 
   afterEach(() => { unsubscribe() })
 
-  test('anchors only the top add-cell bar, on its + Code button', async () => {
+  test('anchors the add-cell bar after the first code cell, on its + Code button', async () => {
     renderNotebook()
     await screen.findByTestId('cell-cell-1')
 
-    // Every cell renders its own bar; only the one above the cells is the tour
-    // anchor, and it lives on the button so "Do it for me" can press it.
+    // Every cell renders its own bar; only the one after the first code cell is
+    // the tour anchor, and it lives on the button so "Do it for me" can press it.
     const anchors = document.querySelectorAll('[data-tour="notebook.addCell"]')
     expect(anchors).toHaveLength(1)
     expect(anchors[0].tagName).toBe('BUTTON')
     expect(anchors[0]).toHaveTextContent('+ Code')
+    expect(anchors[0].closest('[data-cell-id]')?.getAttribute('data-cell-id')).toBe('cell-1')
   })
 
-  test('emits cell.added for an added code cell but not for a text cell', async () => {
+  test('adds after the example cell and emits cell.added only for code', async () => {
     renderNotebook()
     await screen.findByTestId('cell-cell-1')
 
     fireEvent.click(document.querySelector<HTMLElement>('[data-tour="notebook.addCell"]')!)
-    await waitFor(() => expect(cellPosts).toBe(1))
+    await waitFor(() => expect(posts).toHaveLength(1))
+    // cell-1 is the example at position 0: the new cell lands directly after it,
+    // never above the intro.
+    expect(posts[0]).toMatchObject({ type: 'code', position: 1 })
     await waitFor(() => expect(events).toEqual(['cell.added']))
 
     // The step's copy asks for a code cell, so a text cell must not advance it.
-    fireEvent.click(screen.getAllByRole('button', { name: '+ Text' })[0])
-    await waitFor(() => expect(cellPosts).toBe(2))
+    fireEvent.click(document.querySelector<HTMLElement>('[data-tour="notebook.addCell"]')!.nextElementSibling as HTMLElement)
+    await waitFor(() => expect(posts).toHaveLength(2))
+    expect(posts[1]).toMatchObject({ type: 'text', position: 1 })
     expect(events).toEqual(['cell.added'])
   })
 })

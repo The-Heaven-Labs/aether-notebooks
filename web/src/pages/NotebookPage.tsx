@@ -1293,6 +1293,10 @@ export function NotebookPage() {
 
   const runningCount = runningCells.size
   const schemaConnectorId = notebookConnectorId || null
+  // The notebook tour's add-cell anchor sits after the first code cell, so
+  // "add a cell" inserts beside the example instead of above the intro (which
+  // would leave an empty cell shadowing steps 2 and 3 on a replay).
+  const firstCodeCellIndex = localCells.findIndex((cell) => cell.type === 'code')
   const userEmail = localStorage.getItem('aether_user_email') ?? ''
   const [collab, setCollab] = useState<NotebookCollab | null>(null)
   useEffect(() => {
@@ -1691,7 +1695,7 @@ export function NotebookPage() {
               <div style={styles.cells}>
                 {!readOnly && (
                   <AddCellBar
-                    tourAnchor
+                    tourAnchor={firstCodeCellIndex === -1}
                     onAddCode={() => {
                       const first = localCells[0]
                       createCell.mutate({ type: 'code', position: first ? first.position : 0 })
@@ -1760,6 +1764,7 @@ export function NotebookPage() {
                           />
                           {!readOnly && (
                             <AddCellBar
+                              tourAnchor={i === firstCodeCellIndex}
                               onAddCode={() => createCell.mutate({ type: 'code', position: cell.position + 1 })}
                               onAddText={() => createCell.mutate({ type: 'text', position: cell.position + 1 })}
                             />

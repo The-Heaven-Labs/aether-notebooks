@@ -860,10 +860,11 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
             ))}
           </div>
         )}
-        {!fixedView && !hideExport && (
+        {!fixedView && (
           <div style={styles.viewToggle}>
             <button
               style={{ ...styles.viewBtn, ...(view === 'table' ? styles.viewBtnActive : {}), display: 'flex', alignItems: 'center', gap: 4 }}
+              aria-pressed={view === 'table'}
               onClick={() => handleViewChange('table')}
             >
               <Table size={12} /> Table
@@ -871,6 +872,7 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
             <button
               style={{ ...styles.viewBtn, ...(view === 'chart' ? styles.viewBtnActive : {}), display: 'flex', alignItems: 'center', gap: 4 }}
               data-tour={TOUR_ANCHOR.notebook.viewToggle}
+              aria-pressed={view === 'chart'}
               onClick={() => handleViewChange('chart')}
             >
               <BarChart2 size={12} /> Chart

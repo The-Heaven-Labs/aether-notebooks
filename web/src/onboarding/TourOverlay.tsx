@@ -108,6 +108,9 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
   // Mirrors `measured` so repeated scroll/resize frames can skip a no-op set.
   const measuredRef = useRef<MeasuredAnchor | null>(null)
   const rect = measured?.rect ?? null
+  // A boolean, not the rect: observers that only need "an element exists" must
+  // re-arm exactly once, not on every scroll-driven rect change.
+  const hasMeasure = measured !== null
 
   const [size, setSize] = useState<Size>({ width: POPOVER_WIDTH, height: ESTIMATED_HEIGHT })
   // Anchorless cards are centered from this, so a resize must re-render them.
@@ -215,14 +218,35 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
   // Content can settle after mount without a resize or scroll (a markdown cell
   // finishing layout, for example), so watch the anchor's own box. Re-resolving
   // on each pass picks up a replaced element; a detached old node is harmless.
+  // `hasMeasure` re-arms this once an anchor resolved late: on a cold load the
+  // element does not exist when the overlay mounts, so the first pass bails and
+  // the cutout would otherwise keep the size it had the moment it appeared.
   useEffect(() => {
-    if (!anchor || typeof ResizeObserver === 'undefined') return
+    if (!anchor || !hasMeasure || typeof ResizeObserver === 'undefined') return
     const hit = resolveAnchor(anchor)
     if (!hit) return
     const observer = new ResizeObserver(() => scheduleMeasure())
     observer.observe(hit.el)
     return () => observer.disconnect()
-  }, [anchor, index, scheduleMeasure])
+  }, [anchor, index, hasMeasure, scheduleMeasure])
+
+  // A cold load can start the tour before the page has rendered the step's
+  // anchor (the deep link opens the overlay as soon as progress loads), and the
+  // ResizeObserver above only attaches to an element that already exists. While
+  // nothing has resolved, watch the document for the anchor appearing and
+  // measure through the shared path as soon as it does. A resolved rect in the
+  // deps disconnects the watcher, so it never runs once the cutout is live.
+  useEffect(() => {
+    if (!anchor || hasMeasure) return
+    if (typeof MutationObserver === 'undefined') return
+    const observer = new MutationObserver(() => {
+      if (!resolveAnchor(anchor)) return
+      observer.disconnect()
+      scheduleMeasure()
+    })
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true })
+    return () => observer.disconnect()
+  }, [anchor, index, hasMeasure, scheduleMeasure])
 
   // Hover-only controls (the cell toolbar, the add-cell bar) are invisible
   // until the pointer nears them, so a spotlighted one would read as an empty
@@ -233,7 +257,7 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
     if (!hit) return
     hit.el.dataset.tourActive = ''
     return () => { delete hit.el.dataset.tourActive }
-  }, [anchor, index])
+  }, [anchor, index, hasMeasure])
 
   // Placement needs the real popover height, which depends on the copy (and on
   // the viewport width once docked).
