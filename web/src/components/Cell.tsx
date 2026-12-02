@@ -478,6 +478,7 @@ export const Cell = memo(function Cell({
   const isCode = cell.type === 'code'
   const sourceVisible = cell.source_visible ?? true
   const outputHidden = cell.outputs_hidden ?? false
+  const hasOutputs = isCode && cell.outputs.length > 0 && !outputHidden
   const connector = connectors.find((c) => c.id === cell.connector_id)
   // Cells with no connector of their own inherit the notebook-level default.
   // The badge and the editor's SQL dialect/completion use that effective
@@ -533,6 +534,46 @@ export const Cell = memo(function Cell({
   }
 
   // ── Normal ──────────────────────────────────────────────────────────────────
+
+  const hasFooter = Boolean(saveState || runAt || metrics || routing)
+  const footer = hasFooter ? (
+    <div style={styles.footer}>
+      <span role="status" aria-live="polite" style={saveState?.error ? styles.footerError : styles.footerMuted}>
+        {saveState?.saving
+          ? 'Saving…'
+          : saveState?.error
+            ? saveState.error
+            : saveState?.savedAt
+              ? `Saved ${fmtTime(saveState.savedAt)}`
+              : ''}
+      </span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        {routing && (
+          <span
+            style={{ ...styles.footerMuted, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            title={routingTitle(routing)}
+          >
+            <Server size={10} aria-hidden="true" />
+            ran on {routing.connector_name}
+            {routing.warehouse_name ? ` · ${routing.warehouse_name}` : ''}
+          </span>
+        )}
+        {metrics && (
+          <span
+            style={styles.footerMuted}
+            title={`Connect: ${metrics.connect_time_ms}ms, Query: ${metrics.query_time_ms}ms, Render: ${metrics.render_time_ms}ms`}
+          >
+            ⏱ {(metrics.total_time_ms / 1000).toFixed(1)}s
+          </span>
+        )}
+        {runAt && (
+          <span style={styles.footerMuted} title={runAt.toLocaleString()}>
+            Ran <time dateTime={runAt.toISOString()}>{runAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time> ({fmtTime(runAt)})
+          </span>
+        )}
+      </div>
+    </div>
+  ) : null
 
   return (
     <>
@@ -874,57 +915,25 @@ export const Cell = memo(function Cell({
           : <Suspense fallback={null}><MarkdownView cell={cell} notebookId={notebookId} onSourceChange={onSourceChange} onSave={onSave} onEditStart={onEditStart} onEditEnd={onEditEnd} paramValues={paramValues} /></Suspense>
       )}
 
-      {/* ── Output ── */}
-      {isCode && cell.outputs.length > 0 && !(cell as any).outputs_hidden && (
-        <div style={styles.outputWrap} data-tour={TOUR_ANCHOR.notebook.output}>
-          <OutputRenderer
-            outputs={cell.outputs}
-            cellId={cell.id ?? undefined}
-            chartConfig={chartConfig}
-            onChartConfigChange={handleChartConfigChange}
-            viewMode={viewMode}
-            onViewModeChange={handleViewModeChange}
-          />
-        </div>
-      )}
-
-      {/* ── Footer ── */}
-      {(saveState || runAt || metrics || routing) && (
-        <div style={styles.footer}>
-          <span role="status" aria-live="polite" style={saveState?.error ? styles.footerError : styles.footerMuted}>
-            {saveState?.saving
-              ? 'Saving…'
-              : saveState?.error
-                ? saveState.error
-                : saveState?.savedAt
-                  ? `Saved ${fmtTime(saveState.savedAt)}`
-                  : ''}
-          </span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {routing && (
-              <span
-                style={{ ...styles.footerMuted, display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                title={routingTitle(routing)}
-              >
-                <Server size={10} aria-hidden="true" />
-                ran on {routing.connector_name}
-                {routing.warehouse_name ? ` · ${routing.warehouse_name}` : ''}
-              </span>
-            )}
-            {metrics && (
-              <span
-                style={styles.footerMuted}
-                title={`Connect: ${metrics.connect_time_ms}ms, Query: ${metrics.query_time_ms}ms, Render: ${metrics.render_time_ms}ms`}
-              >
-                ⏱ {(metrics.total_time_ms / 1000).toFixed(1)}s
-              </span>
-            )}
-            {runAt && (
-              <span style={styles.footerMuted} title={runAt.toLocaleString()}>
-                Ran <time dateTime={runAt.toISOString()}>{runAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time> ({fmtTime(runAt)})
-              </span>
-            )}
-          </div>
+      {/* ── Output + footer ── */}
+      {/* One plain wrapper, not a styled box: the tour's output step is about
+          the rows *and* the timing, and the timing lives in the footer. Both
+          children keep their own borders so the cell's geometry is unchanged. */}
+      {(hasOutputs || hasFooter) && (
+        <div data-tour={hasOutputs ? TOUR_ANCHOR.notebook.output : undefined}>
+          {hasOutputs && (
+            <div style={styles.outputWrap}>
+              <OutputRenderer
+                outputs={cell.outputs}
+                cellId={cell.id ?? undefined}
+                chartConfig={chartConfig}
+                onChartConfigChange={handleChartConfigChange}
+                viewMode={viewMode}
+                onViewModeChange={handleViewModeChange}
+              />
+            </div>
+          )}
+          {footer}
         </div>
       )}
     </div>
