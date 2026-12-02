@@ -704,6 +704,10 @@ func (s *Server) routes() {
 	s.mux.Handle("PUT /api/v1/members/{user_id}", authMW(RequireRole("admin")(http.HandlerFunc(s.handleUpdateMemberRole))))
 	s.mux.Handle("DELETE /api/v1/members/{user_id}", authMW(RequireRole("admin")(http.HandlerFunc(s.handleRemoveMember))))
 
+	// First Light onboarding progress (per-user, caller-scoped).
+	s.mux.Handle("GET /api/v1/onboarding", authMW(http.HandlerFunc(s.handleGetOnboarding)))
+	s.mux.Handle("PATCH /api/v1/onboarding", authMW(http.HandlerFunc(s.handlePatchOnboarding)))
+
 	// Agent routes
 	ah := agentHandlers{server: s}
 	s.mux.Handle("GET /api/v1/agents", authMW(http.HandlerFunc(ah.handleListAgents)))
