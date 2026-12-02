@@ -20,6 +20,7 @@ import type { ChartConfig } from '../charts'
 import { normalizeChartConfig } from '../charts/normalizeChartConfig'
 import { executableConnectorOptions, connectorOptionLabel, isHiddenSelection } from '../utils/connectors'
 import type { NotebookCollab } from './collabRuntime'
+import { TOUR_ANCHOR } from '../onboarding/anchors'
 
 // ── Yjs collaboration cache (shared across all cells in a notebook) ───────────
 
@@ -708,6 +709,7 @@ export const Cell = memo(function Cell({
                 disabled={!!running}
                 title={hasConnector ? 'Run (Ctrl+Enter)' : 'Select a connector first'}
                 aria-label="Run cell (Ctrl+Enter)"
+                data-tour={TOUR_ANCHOR.notebook.run}
               >
                 {running
                   ? <Loader2 size={11} style={{ animation: 'spin 1s linear infinite' }} />
@@ -874,7 +876,7 @@ export const Cell = memo(function Cell({
 
       {/* ── Output ── */}
       {isCode && cell.outputs.length > 0 && !(cell as any).outputs_hidden && (
-        <div style={styles.outputWrap}>
+        <div style={styles.outputWrap} data-tour={TOUR_ANCHOR.notebook.output}>
           <OutputRenderer
             outputs={cell.outputs}
             cellId={cell.id ?? undefined}

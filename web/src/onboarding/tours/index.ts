@@ -1,4 +1,5 @@
 import type { TourDefinition } from '../types'
+import { notebookTour } from './notebook'
 
 /**
  * Temporary registry so the tour state machine has tours to exercise.
@@ -6,6 +7,7 @@ import type { TourDefinition } from '../types'
  * replaces the connectors tour.
  */
 export const TOURS: TourDefinition[] = [
+  notebookTour,
   {
     id: 'files',
     label: 'Files & folders',

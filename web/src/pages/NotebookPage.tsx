@@ -19,6 +19,8 @@ import { createFlashQueue, isAgentOrigin, resolveAgentAwareFlash, type FlashQueu
 import { clearDirtyForSyncedCells, mergeServerCell, saveDelayFor } from '../utils/mergeCells'
 import { useNotebookKeyboardShortcuts } from '../hooks/useNotebookKeyboardShortcuts'
 import { ConnectorSelector } from '../components/ConnectorSelector'
+import { TOUR_ANCHOR } from '../onboarding/anchors'
+import { emitTourEvent } from '../onboarding/events'
 
 // Panels that only appear on demand: load them when opened instead of with
 // the notebook page.
@@ -67,7 +69,16 @@ function fmtTime(date: Date): string {
 
 function AddCellBar({ onAddCode, onAddText }: { onAddCode: () => void; onAddText: () => void }) {
   return (
-    <div className="aether-add-cell-bar" style={addBarStyles.bar}>
+    <div
+      className="aether-add-cell-bar"
+      data-tour={TOUR_ANCHOR.notebook.addCell}
+      // The bar is a tour anchor, and the tour's "Do it for me" activates the
+      // anchor element itself. Pointer clicks land on the dividing lines or the
+      // buttons, so this only fires for a click on the bar's own padding — an
+      // insertion point that already advertises `cursor: pointer`.
+      onClick={(e) => { if (e.target === e.currentTarget) onAddCode() }}
+      style={addBarStyles.bar}
+    >
       <div style={addBarStyles.line} />
       <div className="aether-add-cell-actions" style={addBarStyles.buttons}>
         <button style={addBarStyles.btn} onClick={onAddCode}>+ Code</button>
@@ -740,6 +751,7 @@ export function NotebookPage() {
         autoFocusCellRef.current = false
         setFocusedCellId(cell.id)
       }
+      emitTourEvent('cell.added')
     },
     onError: (err: Error) => setMutationError(err.message),
   })
@@ -1085,6 +1097,7 @@ export function NotebookPage() {
           return next
         })
         setCellRunAt((prev) => ({ ...prev, [cellId]: new Date() }))
+        emitTourEvent('cell.run')
         return true
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Execution failed'
@@ -1415,13 +1428,15 @@ export function NotebookPage() {
       {/* Toolbar */}
       <div className="nbt">
         <div className="nbt-left">
-          <ConnectorSelector
-            style={styles.connectorSelect}
-            value={notebookConnectorId || null}
-            onChange={applyNotebookConnector}
-            placeholder="Select a connector"
-            allowClear
-          />
+          <span data-tour={TOUR_ANCHOR.notebook.connector} style={{ display: 'inline-flex' }}>
+            <ConnectorSelector
+              style={styles.connectorSelect}
+              value={notebookConnectorId || null}
+              onChange={applyNotebookConnector}
+              placeholder="Select a connector"
+              allowClear
+            />
+          </span>
           <div className="nbt-run">
             {/* Run All — standalone */}
             <button type="button" style={styles.runAllBtn} onClick={runAll} disabled={runningCount > 0}>
@@ -1536,6 +1551,7 @@ export function NotebookPage() {
           </div>
           {/* Share dropdown */}
           <div
+            data-tour={TOUR_ANCHOR.notebook.share}
             style={{ position: 'relative' }}
             onKeyDown={(e) => {
               if (e.key === 'Escape' && shareOpen) {
@@ -1686,7 +1702,7 @@ export function NotebookPage() {
                   <SortableContext items={localCells.map(c => c.id)} strategy={verticalListSortingStrategy}>
                     {localCells.map((cell, i) => (
                       <SortableCellWrapper key={cell.id} id={cell.id}>
-                        <div data-cell-id={cell.id}>
+                        <div data-cell-id={cell.id} data-tour={i === 0 ? TOUR_ANCHOR.notebook.firstCell : undefined}>
                           {cell.type === 'code' && cell.parameters && cell.parameters.length > 0 && (
                             <div style={styles.cellParams}>
                               <span style={styles.cellParamsLabel}>Cell params:</span>

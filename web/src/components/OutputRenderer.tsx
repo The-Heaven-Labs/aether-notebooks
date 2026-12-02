@@ -9,6 +9,8 @@ import { ToggleLeft, Calendar, Clock, Fingerprint, Ban, Binary, Table, BarChart2
 import { api, getToken } from '../api/client'
 import { getApiUrl } from '../config'
 import { formatValue, type ValueFormat } from '../utils/valueFormat'
+import { TOUR_ANCHOR } from '../onboarding/anchors'
+import { emitTourEvent } from '../onboarding/events'
 
 // The chart renderer (ECharts + chart UI) is the largest dependency of the
 // notebook page. Load it only when a cell actually renders a chart so
@@ -457,6 +459,7 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
     setView(v)
     if (storageKey) localStorage.setItem(storageKey, v)
     onViewModeChange?.(v)
+    emitTourEvent('cell.view.changed')
   }
 
   const onResizeMouseDown = useCallback((e: React.MouseEvent) => {
@@ -855,7 +858,15 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
           </div>
         )}
         {!fixedView && !hideExport && (
-          <div style={styles.viewToggle}>
+          <div
+            style={styles.viewToggle}
+            data-tour={TOUR_ANCHOR.notebook.viewToggle}
+            // The segmented control is the tour anchor, and the tour's "Do it
+            // for me" activates the anchor element itself. A pointer click on
+            // the control's own 2px frame (not on either button) selects Chart,
+            // the view the tour's step is asking for.
+            onClick={(e) => { if (e.target === e.currentTarget) handleViewChange('chart') }}
+          >
             <button
               style={{ ...styles.viewBtn, ...(view === 'table' ? styles.viewBtnActive : {}), display: 'flex', alignItems: 'center', gap: 4 }}
               onClick={() => handleViewChange('table')}
