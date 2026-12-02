@@ -224,6 +224,17 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
     return () => observer.disconnect()
   }, [anchor, index, scheduleMeasure])
 
+  // Hover-only controls (the cell toolbar, the add-cell bar) are invisible
+  // until the pointer nears them, so a spotlighted one would read as an empty
+  // hole. Mark the resolved anchor so theme.css can reveal its container. The
+  // marker follows the step and is removed on step change and unmount.
+  useEffect(() => {
+    const hit = resolveAnchor(anchor)
+    if (!hit) return
+    hit.el.dataset.tourActive = ''
+    return () => { delete hit.el.dataset.tourActive }
+  }, [anchor, index])
+
   // Placement needs the real popover height, which depends on the copy (and on
   // the viewport width once docked).
   useLayoutEffect(() => {

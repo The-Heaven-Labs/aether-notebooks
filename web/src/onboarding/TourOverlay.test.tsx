@@ -215,6 +215,31 @@ describe('TourOverlay', () => {
     }
   })
 
+  it('marks the resolved anchor so hover-only controls stay visible', async () => {
+    const el = appendAnchor('sidebar.files')
+    try {
+      const { rerender } = render(<TourOverlay {...baseProps} index={0} />)
+      await waitFor(() => expect(el.hasAttribute('data-tour-active')).toBe(true))
+
+      rerender(<TourOverlay {...baseProps} index={1} />)
+      await waitFor(() => expect(el.hasAttribute('data-tour-active')).toBe(false))
+    } finally {
+      el.remove()
+    }
+  })
+
+  it('drops the anchor marker on unmount', async () => {
+    const el = appendAnchor('sidebar.files')
+    try {
+      const { unmount } = render(<TourOverlay {...baseProps} index={0} />)
+      await waitFor(() => expect(el.hasAttribute('data-tour-active')).toBe(true))
+      unmount()
+      expect(el.hasAttribute('data-tour-active')).toBe(false)
+    } finally {
+      el.remove()
+    }
+  })
+
   it('draws the cutout and reticle around an anchored element', async () => {
     const el = appendAnchor('sidebar.files')
     try {

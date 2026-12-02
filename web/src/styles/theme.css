@@ -1142,6 +1142,14 @@ input[type="color"] {
   opacity: 1;
 }
 
+/* A running tour marks its spotlighted control with data-tour-active; reveal
+   the hover-only toolbar or add bar that contains it so the cutout is not
+   empty. Class + :has(attribute) out-specifies the base opacity: 0 above. */
+.aether-cell-actions:has([data-tour-active]),
+.aether-add-cell-actions:has([data-tour-active]) {
+  opacity: 1;
+}
+
 /* Touch devices have no hover: actions are always visible and targets grow */
 @media (pointer: coarse) {
   .aether-cell-actions,

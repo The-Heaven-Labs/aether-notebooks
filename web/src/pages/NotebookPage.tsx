@@ -67,21 +67,23 @@ function fmtTime(date: Date): string {
   return date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
-function AddCellBar({ onAddCode, onAddText }: { onAddCode: () => void; onAddText: () => void }) {
+function AddCellBar({ onAddCode, onAddText, tourAnchor }: {
+  onAddCode: () => void
+  onAddText: () => void
+  /** Marks the + Code button as the notebook tour's add-cell anchor. */
+  tourAnchor?: boolean
+}) {
   return (
-    <div
-      className="aether-add-cell-bar"
-      data-tour={TOUR_ANCHOR.notebook.addCell}
-      // The bar is a tour anchor, and the tour's "Do it for me" activates the
-      // anchor element itself. Pointer clicks land on the dividing lines or the
-      // buttons, so this only fires for a click on the bar's own padding — an
-      // insertion point that already advertises `cursor: pointer`.
-      onClick={(e) => { if (e.target === e.currentTarget) onAddCode() }}
-      style={addBarStyles.bar}
-    >
+    <div className="aether-add-cell-bar" style={addBarStyles.bar}>
       <div style={addBarStyles.line} />
       <div className="aether-add-cell-actions" style={addBarStyles.buttons}>
-        <button style={addBarStyles.btn} onClick={onAddCode}>+ Code</button>
+        <button
+          style={addBarStyles.btn}
+          data-tour={tourAnchor ? TOUR_ANCHOR.notebook.addCell : undefined}
+          onClick={onAddCode}
+        >
+          + Code
+        </button>
         <button style={addBarStyles.btn} onClick={onAddText}>+ Text</button>
       </div>
       <div style={addBarStyles.line} />
@@ -751,7 +753,8 @@ export function NotebookPage() {
         autoFocusCellRef.current = false
         setFocusedCellId(cell.id)
       }
-      emitTourEvent('cell.added')
+      // The tour's step asks for a code cell, so a text cell must not advance it.
+      if (cell.type === 'code') emitTourEvent('cell.added')
     },
     onError: (err: Error) => setMutationError(err.message),
   })
@@ -1688,6 +1691,7 @@ export function NotebookPage() {
               <div style={styles.cells}>
                 {!readOnly && (
                   <AddCellBar
+                    tourAnchor
                     onAddCode={() => {
                       const first = localCells[0]
                       createCell.mutate({ type: 'code', position: first ? first.position : 0 })

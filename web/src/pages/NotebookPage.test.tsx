@@ -6,6 +6,7 @@ import { http, HttpResponse } from 'msw'
 import { server } from '../test/server'
 import { renderWithProviders } from '../test/utils'
 import { NotebookPage } from './NotebookPage'
+import { subscribeTourEvents } from '../onboarding/events'
 
 // The page orchestrates execution and routing; the cell/editor internals are
 // irrelevant here, so heavy children are replaced with probe components.
@@ -340,5 +341,54 @@ describe('NotebookPage hash deep-link', () => {
 
     await waitFor(() => expect(scrollIntoView.mock.calls.length).toBeGreaterThan(callsBefore))
     expect(cell).toHaveClass('cell-flash')
+  })
+})
+
+describe('NotebookPage tour hooks', () => {
+  let events: string[] = []
+  let unsubscribe: () => void = () => {}
+  let cellPosts = 0
+
+  beforeEach(() => {
+    events = []
+    cellPosts = 0
+    unsubscribe = subscribeTourEvents(e => events.push(e))
+    server.use(
+      http.post('/api/v1/notebooks/:id/cells', async ({ request }) => {
+        cellPosts++
+        const body = await request.json() as { type: string; position?: number }
+        return HttpResponse.json({
+          ...CELL_1, id: 'cell-new', type: body.type, source: '', position: body.position ?? 0,
+        })
+      }),
+    )
+  })
+
+  afterEach(() => { unsubscribe() })
+
+  test('anchors only the top add-cell bar, on its + Code button', async () => {
+    renderNotebook()
+    await screen.findByTestId('cell-cell-1')
+
+    // Every cell renders its own bar; only the one above the cells is the tour
+    // anchor, and it lives on the button so "Do it for me" can press it.
+    const anchors = document.querySelectorAll('[data-tour="notebook.addCell"]')
+    expect(anchors).toHaveLength(1)
+    expect(anchors[0].tagName).toBe('BUTTON')
+    expect(anchors[0]).toHaveTextContent('+ Code')
+  })
+
+  test('emits cell.added for an added code cell but not for a text cell', async () => {
+    renderNotebook()
+    await screen.findByTestId('cell-cell-1')
+
+    fireEvent.click(document.querySelector<HTMLElement>('[data-tour="notebook.addCell"]')!)
+    await waitFor(() => expect(cellPosts).toBe(1))
+    await waitFor(() => expect(events).toEqual(['cell.added']))
+
+    // The step's copy asks for a code cell, so a text cell must not advance it.
+    fireEvent.click(screen.getAllByRole('button', { name: '+ Text' })[0])
+    await waitFor(() => expect(cellPosts).toBe(2))
+    expect(events).toEqual(['cell.added'])
   })
 })

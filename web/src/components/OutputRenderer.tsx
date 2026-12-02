@@ -459,7 +459,10 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
     setView(v)
     if (storageKey) localStorage.setItem(storageKey, v)
     onViewModeChange?.(v)
-    emitTourEvent('cell.view.changed')
+    // Any Chart click satisfies the tour's "turn it into a chart" step, even
+    // when the output is already a chart (a replayed step must not be inert).
+    // Table never advances it.
+    if (v === 'chart') emitTourEvent('cell.view.changed')
   }
 
   const onResizeMouseDown = useCallback((e: React.MouseEvent) => {
@@ -858,15 +861,7 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
           </div>
         )}
         {!fixedView && !hideExport && (
-          <div
-            style={styles.viewToggle}
-            data-tour={TOUR_ANCHOR.notebook.viewToggle}
-            // The segmented control is the tour anchor, and the tour's "Do it
-            // for me" activates the anchor element itself. A pointer click on
-            // the control's own 2px frame (not on either button) selects Chart,
-            // the view the tour's step is asking for.
-            onClick={(e) => { if (e.target === e.currentTarget) handleViewChange('chart') }}
-          >
+          <div style={styles.viewToggle}>
             <button
               style={{ ...styles.viewBtn, ...(view === 'table' ? styles.viewBtnActive : {}), display: 'flex', alignItems: 'center', gap: 4 }}
               onClick={() => handleViewChange('table')}
@@ -875,6 +870,7 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
             </button>
             <button
               style={{ ...styles.viewBtn, ...(view === 'chart' ? styles.viewBtnActive : {}), display: 'flex', alignItems: 'center', gap: 4 }}
+              data-tour={TOUR_ANCHOR.notebook.viewToggle}
               onClick={() => handleViewChange('chart')}
             >
               <BarChart2 size={12} /> Chart
