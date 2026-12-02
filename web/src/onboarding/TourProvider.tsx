@@ -1,0 +1,389 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AuthContext } from '../hooks/useAuth'
+import { getOnboarding, patchOnboarding, type OnboardingPatch } from './progressApi'
+import { TOURS } from './tours'
+import type { OnboardingDoc, TourId, TourStatus } from './types'
+
+/** Local escape hatch: setting this key to "1" disables every auto-start. */
+const KILL_SWITCH = 'aether:onboarding:disabled'
+
+export interface ActiveTour {
+  id: TourId
+  index: number
+}
+
+export type TourViewStatus = TourStatus | 'unseen'
+
+export interface StartTourOptions {
+  /** Ignore the stored resume point and restart from the first step. */
+  force?: boolean
+  /** Jump straight to a step (0-based), clamped to the tour's range. */
+  at?: number
+}
+
+interface ToursContextValue {
+  /** The progress document has loaded. */
+  ready: boolean
+  /** The progress document could not be loaded at all; auto-start stays off. */
+  unavailable: boolean
+  doc: OnboardingDoc | undefined
+  active: ActiveTour | null
+  status: (id: TourId) => TourViewStatus
+  /**
+   * Synchronous UI gate (Guides availability etc.). Auto-start must use
+   * `tryAutoStart`, which re-reads the server before deciding; the cached
+   * document may be stale while `staleTime` keeps it looking fresh.
+   */
+  canAutoStart: (id: TourId) => boolean
+  /**
+   * Refetches progress from the server and starts `id` only if it is still
+   * unseen there. Returns whether a tour was started.
+   */
+  tryAutoStart: (id: TourId) => Promise<boolean>
+  start: (id: TourId, opts?: StartTourOptions) => void
+  next: () => void
+  back: () => void
+  skip: () => void
+  complete: () => void
+  dismissChecklist: () => void
+}
+
+const ToursContext = createContext<ToursContextValue | null>(null)
+
+// eslint-disable-next-line react-refresh/only-export-components -- the provider and its consumer hook are one module by design
+export function useTours(): ToursContextValue {
+  const ctx = useContext(ToursContext)
+  if (!ctx) throw new Error('useTours must be used inside TourProvider')
+  return ctx
+}
+
+function killSwitchOn(): boolean {
+  // Read at render/call time: this is a dev escape hatch, not reactive state.
+  // There is no storage subscription, so a change applies on the next render
+  // (or the next explicit tryAutoStart call).
+  if (typeof localStorage === 'undefined') return false
+  try {
+    return localStorage.getItem(KILL_SWITCH) === '1'
+  } catch {
+    // Storage can throw when disabled (private mode, blocked cookies); treat
+    // it as "not set" so onboarding still works for those users.
+    return false
+  }
+}
+
+function findTour(id: TourId) {
+  return TOURS.find(t => t.id === id)
+}
+
+/** Merges one PATCH's fields into a document, mirroring the server's merge. */
+function mergeDoc(prev: OnboardingDoc, patch: OnboardingPatch): OnboardingDoc {
+  const next: OnboardingDoc = { ...prev, tours: { ...prev.tours } }
+  if (patch.tour) {
+    const current = next.tours[patch.tour] ?? { status: 'seen' as const }
+    next.tours[patch.tour] = {
+      ...current,
+      ...(patch.status ? { status: patch.status } : {}),
+      ...(patch.step !== undefined ? { step: patch.step } : {}),
+      ...(patch.status === 'completed' ? { completed_at: new Date().toISOString() } : {}),
+    }
+  }
+  if (patch.checklist_dismissed !== undefined) {
+    next.checklist_dismissed = patch.checklist_dismissed
+  }
+  return next
+}
+
+export function TourProvider({ children }: { children: ReactNode }) {
+  const qc = useQueryClient()
+  // Read the context directly: useAuth() throws outside an AuthProvider and
+  // the provider must stay renderable in isolation (tests, previews).
+  const userID = useContext(AuthContext)?.user?.user_id ?? 'anon'
+  // Progress is per-user. Sharing one cache entry on the module-level
+  // QueryClient would leak the previous account's tours after logout.
+  const key = useMemo(() => ['onboarding', userID] as const, [userID])
+
+  const [active, setActive] = useState<ActiveTour | null>(null)
+  // Mirrors `active` synchronously: two calls in the same tick (a rapid
+  // "next next" or a second start) must see the first call's effect.
+  const activeRef = useRef<ActiveTour | null>(null)
+  // Tours attempted in this mount. Prevents repeat attempts within a mount; a
+  // failed refetch is deliberately retriable on the next entry.
+  const attempted = useRef<Set<TourId>>(new Set())
+  // Numbers every optimistic write. Only the newest may apply a server
+  // response or roll the cache back, so a slow earlier failure cannot undo a
+  // newer transition.
+  const seq = useRef(0)
+  // Mutations issued but not yet settled. While one is in flight the cache is
+  // optimistic, so a rollback must target the last server-confirmed document.
+  const pending = useRef(0)
+  const rollbackBase = useRef<OnboardingDoc | null>(null)
+  // The key whose settlement callbacks are still relevant. A write that lands
+  // after the user changed must not touch the new user's bookkeeping.
+  const keyRef = useRef(key)
+
+  const query = useQuery({
+    queryKey: key,
+    queryFn: getOnboarding,
+    staleTime: Infinity,
+    retry: 1,
+    // One immediate retry absorbs a transient blip without delaying the
+    // "unavailable" state behind the default 1s exponential backoff.
+    retryDelay: 0,
+    refetchOnMount: 'always',
+    // A focus refetch must not clobber optimistic step writes (or land while a
+    // tour is running and reset its progress); it only syncs an idle document.
+    // `'always'` is required because staleTime is Infinity: a plain `true`
+    // still asks isStale() and would never fire.
+    refetchOnWindowFocus: () =>
+      activeRef.current === null && pending.current === 0 ? 'always' : false,
+  })
+
+  // Per-user state is not shared: reset the tour and the write bookkeeping when
+  // the signed-in user changes (Task 11 also remounts with key={userID}).
+  // Layout effect so the old user's tour is never painted for the new one.
+  useLayoutEffect(() => {
+    keyRef.current = key
+    const hadActive = activeRef.current !== null
+    activeRef.current = null
+    attempted.current = new Set()
+    pending.current = 0
+    rollbackBase.current = null
+    if (hadActive) setActive(null)
+  }, [key])
+
+  const { mutateAsync } = useMutation({
+    mutationFn: patchOnboarding,
+    // TanStack Query runs same-scope mutations one at a time, so step writes
+    // reach the server in the order they were issued.
+    scope: { id: 'onboarding' },
+    // Terminal writes (skip/complete) are worth surviving a transient blip.
+    retry: 2,
+    retryDelay: 0,
+  })
+
+  const doc = query.data
+  const { refetch } = query
+  const ready = doc !== undefined
+  // A failed refetch after a successful load keeps the last document; only a
+  // failure with no data at all makes progress unavailable.
+  const unavailable = query.isError && doc === undefined
+  const disabled = killSwitchOn()
+
+  const status = useCallback(
+    (id: TourId): TourViewStatus => doc?.tours?.[id]?.status ?? 'unseen',
+    [doc],
+  )
+
+  const setActiveTour = useCallback((next: ActiveTour | null) => {
+    activeRef.current = next
+    setActive(next)
+  }, [])
+
+  /**
+   * Applies the change to the cached document immediately so the UI never
+   * waits on the network, then persists it. Failures roll back to the last
+   * server-confirmed document (or re-read it when there is none).
+   */
+  const record = useCallback((patch: OnboardingPatch) => {
+    const prev = qc.getQueryData<OnboardingDoc>(key)
+    if (pending.current === 0) rollbackBase.current = prev ?? null
+    pending.current += 1
+    const mine = ++seq.current
+
+    qc.setQueryData<OnboardingDoc>(key, current => (current ? mergeDoc(current, patch) : current))
+
+    // mutateAsync (not mutate) is required for per-call settlement handling:
+    // a MutationObserver keeps only the latest call's callbacks, so concurrent
+    // mutate() calls would silently drop every earlier response.
+    void mutateAsync(patch).then(
+      serverDoc => {
+        if (keyRef.current !== key) return
+        pending.current -= 1
+        // A server response is truth, even when a newer optimistic write is
+        // already in the cache; it must not overwrite that newer write, but it
+        // does become the rollback target for anything queued behind it.
+        if (seq.current === mine) qc.setQueryData(key, serverDoc)
+        rollbackBase.current = serverDoc
+        if (pending.current === 0) rollbackBase.current = null
+      },
+      () => {
+        if (keyRef.current !== key) return
+        pending.current -= 1
+        if (seq.current === mine) {
+          const base = rollbackBase.current
+          if (base) qc.setQueryData(key, base)
+          else void qc.invalidateQueries({ queryKey: key })
+        }
+        if (pending.current === 0) rollbackBase.current = null
+      },
+    )
+  }, [key, mutateAsync, qc])
+
+  const start = useCallback((id: TourId, opts?: StartTourOptions) => {
+    // A tour is already running (possibly started earlier in this same tick).
+    if (activeRef.current !== null) return
+    // Deep links and auto-start wait for progress to load instead of starting
+    // at the wrong step. Read the cache, not the render closure: tryAutoStart
+    // refetches and starts within the same async turn.
+    const cached = qc.getQueryData<OnboardingDoc>(key)
+    if (!cached) return
+    const tour = findTour(id)
+    if (!tour || tour.steps.length === 0) return
+
+    attempted.current.add(id)
+
+    const stored = cached.tours?.[id]
+    const resumable =
+      !opts?.force &&
+      stored?.status === 'seen' &&
+      typeof stored.step === 'number' &&
+      stored.step > 0 &&
+      stored.step < tour.steps.length
+
+    let requested = 0
+    if (!opts?.force) {
+      if (opts?.at !== undefined) {
+        if (Number.isFinite(opts.at)) requested = opts.at
+      } else if (resumable) {
+        requested = stored.step as number
+      }
+    }
+    const index = Math.min(Math.max(Math.trunc(requested), 0), tour.steps.length - 1)
+    setActiveTour({ id, index })
+
+    // Opening a tour is "seen" even if it is closed immediately. An existing
+    // entry (including a completed or skipped one) is never downgraded.
+    if (!stored) record({ tour: id, status: 'seen', step: index })
+  }, [key, qc, record, setActiveTour])
+
+  const tryAutoStart = useCallback(async (id: TourId): Promise<boolean> => {
+    // Started once this mount already.
+    if (attempted.current.has(id)) return false
+    // Cheap synchronous gates before the network: never waste a GET when a
+    // tour is running or an optimistic write is in flight. A refetch here
+    // would land the pre-write server document in the cache and clobber the
+    // write (the same window the focus gate closes).
+    if (activeRef.current !== null || pending.current > 0) return false
+    if (killSwitchOn()) return false
+
+    // The cache may hold an "unseen" left over from another tab (or be older
+    // than a durable skip/complete) because staleTime keeps it fresh forever.
+    // Auto-start must therefore re-read the server before writing anything.
+    // `cancelRefetch: false` lets concurrent calls share one in-flight GET.
+    const { data, error } = await refetch({ cancelRefetch: false })
+
+    // The world can change during the await; re-check before starting.
+    if (activeRef.current !== null || pending.current > 0) return false
+    // A failed refetch still carries the previous data; it cannot confirm the
+    // server state, so auto-start stays off rather than trusting the cache.
+    if (error || !data) return false
+
+    if (data.legacy) return false
+    if ((data.tours?.[id]?.status ?? 'unseen') !== 'unseen') return false
+    if (!findTour(id)) return false
+
+    // start() claims activeRef synchronously. Two concurrent tryAutoStart calls
+    // cannot both start: whichever refetch resolves second sees activeRef set
+    // here and returns false at the check above.
+    start(id)
+    return activeRef.current?.id === id
+  }, [refetch, start])
+
+  const next = useCallback(() => {
+    const current = activeRef.current
+    if (!current) return
+    const tour = findTour(current.id)
+    if (!tour) {
+      setActiveTour(null)
+      return
+    }
+    if (current.index >= tour.steps.length - 1) {
+      record({ tour: current.id, status: 'completed', step: tour.steps.length })
+      setActiveTour(null)
+      return
+    }
+    const index = current.index + 1
+    setActiveTour({ id: current.id, index })
+    record({ tour: current.id, step: index })
+  }, [record, setActiveTour])
+
+  const back = useCallback(() => {
+    const current = activeRef.current
+    if (!current || current.index === 0) return
+    const index = current.index - 1
+    setActiveTour({ id: current.id, index })
+    record({ tour: current.id, step: index })
+  }, [record, setActiveTour])
+
+  const skip = useCallback(() => {
+    const current = activeRef.current
+    if (!current) return
+    const stored = qc.getQueryData<OnboardingDoc>(key)?.tours?.[current.id]
+    // Replaying a finished tour and closing it must not rewrite "completed".
+    if (stored?.status === 'completed') {
+      setActiveTour(null)
+      return
+    }
+    record({ tour: current.id, status: 'skipped', step: current.index })
+    setActiveTour(null)
+  }, [key, qc, record, setActiveTour])
+
+  const complete = useCallback(() => {
+    const current = activeRef.current
+    if (!current) return
+    record({ tour: current.id, status: 'completed', step: current.index + 1 })
+    setActiveTour(null)
+  }, [record, setActiveTour])
+
+  const dismissChecklist = useCallback(() => {
+    // No document yet: a racing initial GET would just mask the write, and the
+    // checklist is not visible before the document loads anyway.
+    if (!qc.getQueryData<OnboardingDoc>(key)) return
+    record({ checklist_dismissed: true })
+  }, [key, qc, record])
+
+  const canAutoStart = useCallback(
+    (id: TourId): boolean => {
+      if (!ready || unavailable || disabled) return false
+      if (!doc || doc.legacy) return false
+      // The state closure is stale within a single commit; the ref is not.
+      if (activeRef.current !== null) return false
+      if (!findTour(id)) return false
+      if (status(id) !== 'unseen') return false
+      if (attempted.current.has(id)) return false
+      return true
+    },
+    [disabled, doc, ready, status, unavailable],
+  )
+
+  const value = useMemo<ToursContextValue>(
+    () => ({
+      ready,
+      unavailable,
+      doc,
+      active,
+      status,
+      canAutoStart,
+      tryAutoStart,
+      start,
+      next,
+      back,
+      skip,
+      complete,
+      dismissChecklist,
+    }),
+    [ready, unavailable, doc, active, status, canAutoStart, tryAutoStart, start, next, back, skip, complete, dismissChecklist],
+  )
+
+  return <ToursContext.Provider value={value}>{children}</ToursContext.Provider>
+}
