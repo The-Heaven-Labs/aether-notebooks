@@ -1,4 +1,5 @@
 import type { TourAnchor } from './anchors'
+import type { Side } from './computePlacement'
 
 export type TourId = 'notebook' | 'files' | 'connectors' | 'dashboards' | 'sharing' | 'agents'
 
@@ -17,7 +18,7 @@ export interface TourStep {
   anchor?: TourAnchor
   title: string
   body: string
-  placement?: 'auto' | 'top' | 'bottom' | 'left' | 'right'
+  placement?: 'auto' | Side
   advanceOn?: TourEventName
   primaryLabel?: string
   padding?: number
