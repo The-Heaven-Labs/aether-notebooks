@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-10-04T04:13:33.000Z",
+  "generatedAt": "2026-12-02T01:08:11Z",
   "title": "Design System: Aether Notebooks",
   "extensions": {
     "colorMeta": {
@@ -9,218 +9,518 @@
         "displayName": "Dusty Amethyst",
         "canonical": "#7c6faa",
         "dark": "#9b8fc4",
-        "tonalRamp": ["#0c071b", "#271f3f", "#443966", "#64578d", "#8578b3", "#a79cd3", "#cbc2f2", "#efe9ff"]
+        "tonalRamp": [
+          "#0c071b",
+          "#271f3f",
+          "#443966",
+          "#64578d",
+          "#8578b3",
+          "#a79cd3",
+          "#cbc2f2",
+          "#efe9ff"
+        ]
       },
       "accent-strong": {
         "role": "primary",
         "displayName": "Deep Amethyst",
         "canonical": "#6a5e96",
         "dark": "#b8a9d8",
-        "tonalRamp": ["#0c071b", "#271e40", "#443967", "#63578e", "#8479b0", "#a69dcd", "#cac4e9", "#efebff"]
+        "tonalRamp": [
+          "#0c071b",
+          "#271e40",
+          "#443967",
+          "#63578e",
+          "#8479b0",
+          "#a69dcd",
+          "#cac4e9",
+          "#efebff"
+        ]
       },
       "canvas": {
         "role": "neutral",
         "displayName": "Canvas",
         "canonical": "#f5f5f5",
         "dark": "#141414",
-        "tonalRamp": ["#0b0b0b", "#252525", "#424242", "#616161", "#828282", "#a5a5a5", "#c9c9c9", "#eeeeee"]
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
       },
       "panel": {
         "role": "neutral",
         "displayName": "Panel",
         "canonical": "#f9f9f9",
         "dark": "#1c1c1c",
-        "tonalRamp": ["#0b0b0b", "#252525", "#424242", "#616161", "#828282", "#a5a5a5", "#c9c9c9", "#eeeeee"]
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
       },
       "surface": {
         "role": "neutral",
         "displayName": "Surface",
         "canonical": "#ffffff",
         "dark": "#1c1c1c",
-        "tonalRamp": ["#0b0b0b", "#252525", "#424242", "#616161", "#828282", "#a5a5a5", "#c9c9c9", "#eeeeee"]
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
       },
       "cell-code": {
         "role": "neutral",
         "displayName": "Code Tint",
         "canonical": "#f7f7f7",
         "dark": "#1e1e1e",
-        "tonalRamp": ["#0b0b0b", "#252525", "#424242", "#616161", "#828282", "#a5a5a5", "#c9c9c9", "#eeeeee"]
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
       },
       "ink": {
         "role": "neutral",
         "displayName": "Ink",
         "canonical": "#111111",
         "dark": "#e8e8e8",
-        "tonalRamp": ["#0b0b0b", "#252525", "#424242", "#616161", "#828282", "#a5a5a5", "#c9c9c9", "#eeeeee"]
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
       },
       "ink-secondary": {
         "role": "neutral",
         "displayName": "Ink Secondary",
         "canonical": "#555555",
         "dark": "#aaaaaa",
-        "tonalRamp": ["#0b0b0b", "#252525", "#424242", "#616161", "#828282", "#a5a5a5", "#c9c9c9", "#eeeeee"]
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
       },
       "ink-muted": {
         "role": "neutral",
         "displayName": "Ink Muted",
         "canonical": "#6e6e6e",
         "dark": "#888888",
-        "tonalRamp": ["#0b0b0b", "#252525", "#424242", "#616161", "#828282", "#a5a5a5", "#c9c9c9", "#eeeeee"]
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
       },
       "hairline": {
         "role": "neutral",
         "displayName": "Hairline",
         "canonical": "#e8e8e8",
         "dark": "#2e2e2e",
-        "tonalRamp": ["#0b0b0b", "#252525", "#424242", "#616161", "#828282", "#a5a5a5", "#c9c9c9", "#eeeeee"]
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
       },
       "hairline-light": {
         "role": "neutral",
         "displayName": "Hairline Light",
         "canonical": "#efefef",
         "dark": "#242424",
-        "tonalRamp": ["#0b0b0b", "#252525", "#424242", "#616161", "#828282", "#a5a5a5", "#c9c9c9", "#eeeeee"]
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
       },
       "chrome": {
         "role": "neutral",
         "displayName": "Chrome Black",
         "canonical": "#1a1814",
         "dark": "#0a0a0a",
-        "tonalRamp": ["#0d0b07", "#272521", "#44423d", "#63615d", "#84827e", "#a6a5a2", "#cac9c7", "#efeeed"]
+        "tonalRamp": [
+          "#0d0b07",
+          "#272521",
+          "#44423d",
+          "#63615d",
+          "#84827e",
+          "#a6a5a2",
+          "#cac9c7",
+          "#efeeed"
+        ]
       },
       "chrome-text": {
         "role": "neutral",
         "displayName": "Chrome Text",
         "canonical": "#e8e4dc",
         "dark": "#f0ece4",
-        "tonalRamp": ["#0c0b09", "#262522", "#44423e", "#63615c", "#85827c", "#a8a59e", "#ccc9c1", "#f2eee6"]
+        "tonalRamp": [
+          "#0c0b09",
+          "#262522",
+          "#44423e",
+          "#63615c",
+          "#85827c",
+          "#a8a59e",
+          "#ccc9c1",
+          "#f2eee6"
+        ]
       },
       "chrome-muted": {
         "role": "neutral",
         "displayName": "Chrome Muted",
         "canonical": "#9e9690",
         "dark": "#9e9690",
-        "tonalRamp": ["#0d0b09", "#282421", "#46413d", "#66605b", "#88817b", "#aba39d", "#cfc7c2", "#f4ede8"]
+        "tonalRamp": [
+          "#0d0b09",
+          "#282421",
+          "#46413d",
+          "#66605b",
+          "#88817b",
+          "#aba39d",
+          "#cfc7c2",
+          "#f4ede8"
+        ]
       },
       "chrome-border": {
         "role": "neutral",
         "displayName": "Chrome Border",
         "canonical": "#2e2a24",
         "dark": "#1a1a1a",
-        "tonalRamp": ["#0e0b06", "#28241f", "#45413b", "#65615b", "#85827c", "#a7a4a0", "#cbc9c5", "#efeeec"]
+        "tonalRamp": [
+          "#0e0b06",
+          "#28241f",
+          "#45413b",
+          "#65615b",
+          "#85827c",
+          "#a7a4a0",
+          "#cbc9c5",
+          "#efeeec"
+        ]
       },
       "success": {
         "role": "semantic",
         "displayName": "Success Green",
         "canonical": "#2e7d32",
         "dark": "#4caf74",
-        "tonalRamp": ["#001100", "#003000", "#065110", "#25742a", "#4d964e", "#7ab779", "#a9d8a8", "#dbf8da"]
+        "tonalRamp": [
+          "#001100",
+          "#003000",
+          "#065110",
+          "#25742a",
+          "#4d964e",
+          "#7ab779",
+          "#a9d8a8",
+          "#dbf8da"
+        ]
       },
       "danger": {
         "role": "semantic",
         "displayName": "Danger Red",
         "canonical": "#b85c5c",
         "dark": "#c97070",
-        "tonalRamp": ["#1d0103", "#441113", "#6d282a", "#974344", "#bf6362", "#e18987", "#ffb2af", "#ffddda"]
+        "tonalRamp": [
+          "#1d0103",
+          "#441113",
+          "#6d282a",
+          "#974344",
+          "#bf6362",
+          "#e18987",
+          "#ffb2af",
+          "#ffddda"
+        ]
       },
       "danger-strong": {
         "role": "semantic",
         "displayName": "Danger Strong",
         "canonical": "#c0392b",
         "dark": "#ef5350",
-        "tonalRamp": ["#240000", "#510000", "#7f0903", "#ad291d", "#d45141", "#f37e6d", "#ffac9d", "#ffdcd0"]
+        "tonalRamp": [
+          "#240000",
+          "#510000",
+          "#7f0903",
+          "#ad291d",
+          "#d45141",
+          "#f37e6d",
+          "#ffac9d",
+          "#ffdcd0"
+        ]
       },
       "warning": {
         "role": "semantic",
         "displayName": "Warning Amber",
         "canonical": "#b89a4a",
         "dark": "#d4a84b",
-        "tonalRamp": ["#120900", "#312300", "#533f00", "#765e16", "#9b7f31", "#c0a252", "#e3c67d", "#ffecac"]
+        "tonalRamp": [
+          "#120900",
+          "#312300",
+          "#533f00",
+          "#765e16",
+          "#9b7f31",
+          "#c0a252",
+          "#e3c67d",
+          "#ffecac"
+        ]
       },
       "logo-navy": {
         "role": "brand",
         "displayName": "Logo Navy",
         "canonical": "#0b0f1a",
-        "tonalRamp": ["#070b15", "#202531", "#3d424e", "#5d616c", "#7e828c", "#a1a5ad", "#c6c9cf", "#edeef2"]
+        "tonalRamp": [
+          "#070b15",
+          "#202531",
+          "#3d424e",
+          "#5d616c",
+          "#7e828c",
+          "#a1a5ad",
+          "#c6c9cf",
+          "#edeef2"
+        ]
       },
       "chart-indigo": {
         "role": "tertiary",
         "displayName": "Series Indigo",
         "canonical": "#6366f1",
         "dark": "#818cf8",
-        "tonalRamp": ["#070031", "#1b1263", "#322d98", "#4c4bcb", "#696df8", "#8a95ff", "#b0beff", "#dae7ff"]
+        "tonalRamp": [
+          "#070031",
+          "#1b1263",
+          "#322d98",
+          "#4c4bcb",
+          "#696df8",
+          "#8a95ff",
+          "#b0beff",
+          "#dae7ff"
+        ]
       },
       "chart-cyan": {
         "role": "tertiary",
         "displayName": "Series Cyan",
         "canonical": "#06b6d4",
         "dark": "#22d3ee",
-        "tonalRamp": ["#000f18", "#002d3b", "#004d60", "#006f87", "#0093af", "#10b8d6", "#5ddcf9", "#95ffff"]
+        "tonalRamp": [
+          "#000f18",
+          "#002d3b",
+          "#004d60",
+          "#006f87",
+          "#0093af",
+          "#10b8d6",
+          "#5ddcf9",
+          "#95ffff"
+        ]
       },
       "chart-emerald": {
         "role": "tertiary",
         "displayName": "Series Emerald",
         "canonical": "#10b981",
         "dark": "#34d399",
-        "tonalRamp": ["#001204", "#003118", "#005330", "#00774a", "#009c68", "#27c189", "#67e5ae", "#9effd6"]
+        "tonalRamp": [
+          "#001204",
+          "#003118",
+          "#005330",
+          "#00774a",
+          "#009c68",
+          "#27c189",
+          "#67e5ae",
+          "#9effd6"
+        ]
       },
       "chart-amber": {
         "role": "tertiary",
         "displayName": "Series Amber",
         "canonical": "#f59e0b",
         "dark": "#fbbf24",
-        "tonalRamp": ["#1b0400", "#3f1900", "#673300", "#904f00", "#ba6e00", "#e48f00", "#ffb43d", "#ffdc77"]
+        "tonalRamp": [
+          "#1b0400",
+          "#3f1900",
+          "#673300",
+          "#904f00",
+          "#ba6e00",
+          "#e48f00",
+          "#ffb43d",
+          "#ffdc77"
+        ]
       },
       "chart-rose": {
         "role": "tertiary",
         "displayName": "Series Rose",
         "canonical": "#f43f5e",
         "dark": "#fb7185",
-        "tonalRamp": ["#260001", "#54000c", "#840020", "#b50638", "#e53154", "#ff6076", "#ff909e", "#ffc1ca"]
+        "tonalRamp": [
+          "#260001",
+          "#54000c",
+          "#840020",
+          "#b50638",
+          "#e53154",
+          "#ff6076",
+          "#ff909e",
+          "#ffc1ca"
+        ]
       },
       "chart-violet": {
         "role": "tertiary",
         "displayName": "Series Violet",
         "canonical": "#8b5cf6",
         "dark": "#a78bfa",
-        "tonalRamp": ["#10002f", "#2c0561", "#4a1e94", "#6a3bc8", "#8b5df7", "#ac86ff", "#ceb1ff", "#f1ddff"]
+        "tonalRamp": [
+          "#10002f",
+          "#2c0561",
+          "#4a1e94",
+          "#6a3bc8",
+          "#8b5df7",
+          "#ac86ff",
+          "#ceb1ff",
+          "#f1ddff"
+        ]
       },
       "chart-sky": {
         "role": "tertiary",
         "displayName": "Series Sky",
         "canonical": "#0ea5e9",
         "dark": "#38bdf8",
-        "tonalRamp": ["#000d21", "#002949", "#004874", "#0069a1", "#008ccd", "#2cb1f5", "#68d6ff", "#9ffbff"]
+        "tonalRamp": [
+          "#000d21",
+          "#002949",
+          "#004874",
+          "#0069a1",
+          "#008ccd",
+          "#2cb1f5",
+          "#68d6ff",
+          "#9ffbff"
+        ]
       },
       "chart-lime": {
         "role": "tertiary",
         "displayName": "Series Lime",
         "canonical": "#84cc16",
         "dark": "#a3e635",
-        "tonalRamp": ["#011000", "#0f2e00", "#244f00", "#3d7200", "#589700", "#76bc00", "#9ae242", "#c3ff7b"]
+        "tonalRamp": [
+          "#011000",
+          "#0f2e00",
+          "#244f00",
+          "#3d7200",
+          "#589700",
+          "#76bc00",
+          "#9ae242",
+          "#c3ff7b"
+        ]
       }
     },
     "typographyMeta": {
-      "display": { "displayName": "Display", "purpose": "Login brand title only; the one place type is allowed to be large." },
-      "headline": { "displayName": "Headline", "purpose": "Page titles in headers and list views." },
-      "title": { "displayName": "Title", "purpose": "Section headings, modal titles, empty-state titles; card titles step down to 15px/600-700." },
-      "body": { "displayName": "Body", "purpose": "Interface copy and form text; secondary copy 13px, metadata 12px." },
-      "label": { "displayName": "Instrument Label", "purpose": "Uppercase tracked mono for badges, counts, column types, sidebar section headers." },
-      "code": { "displayName": "Code / Data", "purpose": "Cell code, result tables, connectors, identifiers, measurement footers." }
+      "display": {
+        "displayName": "Display",
+        "purpose": "Login brand title only; the one place type is allowed to be large."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Page titles in headers and list views."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Section headings, modal titles, empty-state titles; card titles step down to 15px/600-700."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Interface copy and form text; secondary copy 13px, metadata 12px."
+      },
+      "label": {
+        "displayName": "Instrument Label",
+        "purpose": "Uppercase tracked mono for badges, counts, column types, sidebar section headers."
+      },
+      "code": {
+        "displayName": "Code / Data",
+        "purpose": "Cell code, result tables, connectors, identifiers, measurement footers."
+      }
     },
     "shadows": [
-      { "name": "floating-mid", "value": "0 2px 16px rgba(0,0,0,0.10)", "purpose": "Dropdown menus, modals, profile menu. Dark mode: 0 2px 16px rgba(0,0,0,0.4)." },
-      { "name": "floating-large", "value": "0 8px 32px rgba(0,0,0,0.18)", "purpose": "Large overlays and drawers. Dark mode: 0 8px 32px rgba(0,0,0,0.5)." },
-      { "name": "scrim", "value": "rgba(0,0,0,0.35)", "purpose": "Modal overlay dim. Dark mode: rgba(0,0,0,0.6); drawers use rgba(0,0,0,0.3). No backdrop blur." }
+      {
+        "name": "floating-mid",
+        "value": "0 2px 16px rgba(0,0,0,0.10)",
+        "purpose": "Dropdown menus, modals, profile menu. Dark mode: 0 2px 16px rgba(0,0,0,0.4)."
+      },
+      {
+        "name": "floating-large",
+        "value": "0 8px 32px rgba(0,0,0,0.18)",
+        "purpose": "Large overlays and drawers. Dark mode: 0 8px 32px rgba(0,0,0,0.5)."
+      },
+      {
+        "name": "scrim",
+        "value": "rgba(0,0,0,0.35)",
+        "purpose": "Modal overlay dim. Dark mode: rgba(0,0,0,0.6); drawers use rgba(0,0,0,0.3). No backdrop blur."
+      }
     ],
     "motion": [
-      { "name": "state-change", "value": "0.15s ease", "purpose": "Hover/active shifts on buttons, icons, cards, nav items; hover is an opacity or background change, never scale." },
-      { "name": "layout-change", "value": "0.2s ease", "purpose": "Sidebar width collapse/expand and theme background fades." },
-      { "name": "cell-flash", "value": "1.5s ease-out", "purpose": "One-shot pulse highlighting a cell that the agent or a collaborator updated." }
+      {
+        "name": "state-change",
+        "value": "0.15s ease",
+        "purpose": "Hover/active shifts on buttons, icons, cards, nav items; hover is an opacity or background change, never scale."
+      },
+      {
+        "name": "layout-change",
+        "value": "0.2s ease",
+        "purpose": "Sidebar width collapse/expand and theme background fades."
+      },
+      {
+        "name": "cell-flash",
+        "value": "1.5s ease-out",
+        "purpose": "One-shot pulse highlighting a cell that the agent or a collaborator updated."
+      }
     ],
     "breakpoints": [
-      { "name": "mobile", "value": "767px" },
-      { "name": "compact", "value": "1024px" }
+      {
+        "name": "mobile",
+        "value": "767px"
+      },
+      {
+        "name": "compact",
+        "value": "1024px"
+      }
     ]
   },
   "components": [
@@ -230,7 +530,7 @@
       "refersTo": "button-primary",
       "description": "The single saturated action on a surface; fills with Deep Amethyst (inverts to pale lavender in dark mode).",
       "html": "<button class=\"ds-btn-primary\">New Notebook</button>",
-      "css": ".ds-btn-primary { background: var(--button-primary-bg, #6a5e96); color: var(--button-primary-text, #ffffff); border: none; border-radius: 6px; padding: 8px 18px; font-family: 'DM Sans', -apple-system, sans-serif; font-size: 13px; font-weight: 600; letter-spacing: 0.01em; cursor: pointer; transition: opacity 0.15s ease; } .ds-btn-primary:hover { opacity: 0.9; } .ds-btn-primary:active { opacity: 0.8; } .ds-btn-primary:focus-visible { outline: 2px solid var(--accent, #7c6faa); outline-offset: 2px; }"
+      "css": ".ds-btn-primary { background: var(--button-primary-bg, #6a5e96); color: var(--button-primary-text, #ffffff); border: none; border-radius: 4px; padding: 7px 16px; font-family: 'DM Sans', -apple-system, sans-serif; font-size: 13px; font-weight: 600; letter-spacing: 0.01em; cursor: pointer; transition: opacity 0.15s ease; } .ds-btn-primary:hover { opacity: 0.9; } .ds-btn-primary:active { opacity: 0.8; } .ds-btn-primary:focus-visible { outline: 2px solid var(--accent, #7c6faa); outline-offset: 2px; }"
     },
     {
       "name": "Secondary Button",
@@ -238,7 +538,7 @@
       "refersTo": "button-secondary",
       "description": "Hairline-bordered, transparent action for cancel/utility; hover fills with the panel tone.",
       "html": "<button class=\"ds-btn-secondary\">Cancel</button>",
-      "css": ".ds-btn-secondary { background: transparent; color: var(--text-secondary, #555555); border: 1px solid var(--border, #e8e8e8); border-radius: 6px; padding: 8px 16px; font-family: 'DM Sans', -apple-system, sans-serif; font-size: 13px; cursor: pointer; transition: background 0.15s ease, color 0.15s ease; } .ds-btn-secondary:hover { background: var(--bg-secondary, #f9f9f9); color: var(--text-primary, #111111); } .ds-btn-secondary:focus-visible { outline: 2px solid var(--accent, #7c6faa); outline-offset: 2px; }"
+      "css": ".ds-btn-secondary { background: transparent; color: var(--text-secondary, #555555); border: 1px solid var(--border, #e8e8e8); border-radius: 4px; padding: 7px 16px; font-family: 'DM Sans', -apple-system, sans-serif; font-size: 13px; cursor: pointer; transition: background 0.15s ease, color 0.15s ease; } .ds-btn-secondary:hover { background: var(--bg-secondary, #f9f9f9); color: var(--text-primary, #111111); } .ds-btn-secondary:focus-visible { outline: 2px solid var(--accent, #7c6faa); outline-offset: 2px; }"
     },
     {
       "name": "Icon Button",
@@ -254,7 +554,7 @@
       "refersTo": "field",
       "description": "Hairline-bordered text input; focus is the global 2px amethyst outline, never a glow.",
       "html": "<input class=\"ds-field\" type=\"text\" placeholder=\"Search by name...\" />",
-      "css": ".ds-field { padding: 8px 12px; background: var(--bg-primary, #f5f5f5); color: var(--text-primary, #111111); border: 1px solid var(--border, #e8e8e8); border-radius: 6px; font-family: 'DM Sans', -apple-system, sans-serif; font-size: 14px; outline: none; } .ds-field::placeholder { color: var(--text-secondary, #555555); } .ds-field:focus-visible { outline: 2px solid var(--accent, #7c6faa); outline-offset: 2px; }"
+      "css": ".ds-field { padding: 8px 12px; background: var(--bg-input, #ffffff); color: var(--text-primary, #111111); border: 1px solid var(--border, #e8e8e8); border-radius: 4px; font-family: 'DM Sans', -apple-system, sans-serif; font-size: 14px; outline: none; } .ds-field::placeholder { color: var(--text-secondary, #555555); } .ds-field:focus-visible { outline: 2px solid var(--accent, #7c6faa); outline-offset: 2px; }"
     },
     {
       "name": "Card",
@@ -270,7 +570,7 @@
       "refersTo": "chip",
       "description": "Instrument-label chip marking cell and column types; 10px uppercase mono on a canvas fill.",
       "html": "<span class=\"ds-chip\">SQL</span>",
-      "css": ".ds-chip { display: inline-flex; align-items: center; padding: 1px 5px; background: var(--bg-primary, #f5f5f5); color: var(--text-secondary, #555555); border: 1px solid var(--border-light, #efefef); border-radius: 4px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }"
+      "css": ".ds-chip { display: inline-flex; align-items: center; padding: 2px 10px; background: var(--bg-primary, #f5f5f5); color: var(--text-secondary, #555555); border: 1px solid var(--border-light, #efefef); border-radius: 4px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }"
     },
     {
       "name": "Sidebar Navigation",
@@ -284,9 +584,9 @@
       "name": "Modal",
       "kind": "custom",
       "refersTo": "card",
-      "description": "Floating dialog: 4px radius, hairline border, and the only surfaces allowed a shadow.",
+      "description": "The shared resource dialog: 4px radius, hairline border, and the only surfaces allowed a shadow. Confirm and share sheets use the 8px floating variant.",
       "html": "<div class=\"ds-modal\"><div class=\"ds-modal-header\"><span class=\"ds-modal-title\">Permissions</span></div><div class=\"ds-modal-body\">Manage who can view, run, and edit this notebook.</div></div>",
-      "css": ".ds-modal { width: 400px; background: var(--bg-card, #ffffff); border: 1px solid var(--border, #e8e8e8); border-radius: 4px; box-shadow: 0 2px 16px rgba(0, 0, 0, 0.10); overflow: hidden; font-family: 'DM Sans', -apple-system, sans-serif; } .ds-modal-header { padding: 16px 20px; border-bottom: 1px solid var(--border, #e8e8e8); } .ds-modal-title { font-size: 15px; font-weight: 700; color: var(--text-primary, #111111); } .ds-modal-body { padding: 16px 20px; font-size: 13px; color: var(--text-secondary, #555555); }"
+      "css": ".ds-modal { width: 400px; background: var(--bg-card, #ffffff); border: 1px solid var(--border, #e8e8e8); border-radius: 4px; box-shadow: var(--shadow-md, 0 2px 16px rgba(0, 0, 0, 0.10)); overflow: hidden; font-family: 'DM Sans', -apple-system, sans-serif; } .ds-modal-header { padding: 16px 20px; border-bottom: 1px solid var(--border, #e8e8e8); } .ds-modal-title { font-size: 15px; font-weight: 700; color: var(--text-primary, #111111); } .ds-modal-body { padding: 16px 20px; font-size: 13px; color: var(--text-secondary, #555555); }"
     }
   ],
   "narrative": {
@@ -302,14 +602,46 @@
       "Compact, monospace-led data surfaces inside a roomy 32px canvas."
     ],
     "rules": [
-      { "name": "The One Voice Rule", "body": "The Dusty Amethyst accent covers at most ~10% of any screen. Its rarity is what makes it read as \"interactive\"; when everything is purple, nothing is.", "section": "colors" },
-      { "name": "The Dark Frame Rule", "body": "The navigation chrome is always the darkest surface in view — #1a1814 in light mode, #0a0a0a in dark. The workspace is never darker than its frame.", "section": "colors" },
-      { "name": "The Electric-Indigo Rule", "body": "#6366f1 belongs to the mark and the chart series. It is never a button, link, or focus color; that is the amethyst family's job.", "section": "colors" },
-      { "name": "The Two Scripts Rule", "body": "If a human reads it as language, it is DM Sans. If it is code, data, an identifier, a count, or an instrument marking, it is JetBrains Mono. Never mix: no mono body copy, no sans code.", "section": "typography" },
-      { "name": "The Instrument Label Rule", "body": "Micro-labels are engraved, not spoken: 10–11px, uppercase, letter-spaced mono. They label instruments (badges, counts, types) and never form sentences.", "section": "typography" },
-      { "name": "The Flat-By-Default Rule", "body": "Surfaces are flat at rest. A shadow appears only when an element genuinely floats above the page — menu, modal, drawer. If it is inline, it gets a hairline, never a shadow.", "section": "elevation" },
-      { "name": "The Three-Radius Rule", "body": "Contained surfaces 4px, controls 6px, floating layers 8px. 3px is for micro elements and 10px for pills; anything else is drift, not a decision.", "section": "shapes" },
-      { "name": "The Hairline Rule", "body": "Adjacent surfaces are separated by a 1px hairline in --border / --border-light. Never replace a hairline with a shadow, and never stack border + shadow on the same resting edge.", "section": "shapes" }
+      {
+        "name": "The One Voice Rule",
+        "body": "The Dusty Amethyst accent covers at most ~10% of any screen. Its rarity is what makes it read as \"interactive\"; when everything is purple, nothing is.",
+        "section": "colors"
+      },
+      {
+        "name": "The Dark Frame Rule",
+        "body": "The navigation chrome is always the darkest surface in view — #1a1814 in light mode, #0a0a0a in dark. The workspace is never darker than its frame.",
+        "section": "colors"
+      },
+      {
+        "name": "The Electric-Indigo Rule",
+        "body": "#6366f1 belongs to the mark and the chart series. It is never a button, link, or focus color; that is the amethyst family's job.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two Scripts Rule",
+        "body": "If a human reads it as language, it is DM Sans. If it is code, data, an identifier, a count, or an instrument marking, it is JetBrains Mono. Never mix: no mono body copy, no sans code.",
+        "section": "typography"
+      },
+      {
+        "name": "The Instrument Label Rule",
+        "body": "Micro-labels are engraved, not spoken: 10–11px, uppercase, letter-spaced mono. They label instruments (badges, counts, types) and never form sentences.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat-By-Default Rule",
+        "body": "Surfaces are flat at rest. A shadow appears only when an element genuinely floats above the page — menu, modal, drawer. If it is inline, it gets a hairline, never a shadow.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Three-Radius Rule",
+        "body": "The Three-Radius Rule. Contained surfaces, action buttons, and form fields 4px; sidebar navigation rows 6px; floating layers 8px. 3px is for micro elements and 10px for pills; anything else is drift, not a decision.",
+        "section": "shapes"
+      },
+      {
+        "name": "The Hairline Rule",
+        "body": "Adjacent surfaces are separated by a 1px hairline in --border / --border-light. Never replace a hairline with a shadow, and never stack border + shadow on the same resting edge.",
+        "section": "shapes"
+      }
     ],
     "dos": [
       "Do keep the frame dark and the workspace light: chrome stays on #1a1814 (light) / #0a0a0a (dark) while content surfaces stay #ffffff / #f5f5f5 (dark: #1c1c1c–#141414).",
