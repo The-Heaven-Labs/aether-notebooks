@@ -21,6 +21,27 @@ import type { TourId } from './types'
 export function useTourAutoStart(id: TourId, ready: boolean) {
   const { tryAutoStart, canAutoStart, start, ready: progressReady } = useTours()
   const fired = useRef(false)
+
+  // A context that is already mounted (the agent panel lives on every page)
+  // never re-runs the mount effect, so the Guides menu's flag would go unread.
+  // `requestTourReplay` announces the intent as well; honour it in place.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onReplay = (event: Event) => {
+      if ((event as CustomEvent<TourId>).detail !== id) return
+      if (!ready) return
+      // Leave the flag for the mount effect if the progress document is not
+      // loaded yet: this listener is registered for the lifetime of the mount
+      // and an event that arrives too early must not be consumed.
+      if (!progressReady) return
+      clearTourReplay()
+      fired.current = true
+      start(id, { force: true })
+    }
+    window.addEventListener('aether:tour-replay', onReplay)
+    return () => window.removeEventListener('aether:tour-replay', onReplay)
+  }, [id, ready, progressReady, start])
+
   useEffect(() => {
     if (fired.current || !ready) return
     // A replay needs the cached progress document, because start() reads it.

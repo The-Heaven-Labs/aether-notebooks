@@ -17,6 +17,11 @@ export function requestTourReplay(id: TourId) {
     // Storage can be blocked (private mode); the menu still navigates, the
     // tour simply falls back to a normal first-visit auto-start.
   }
+  // The destination may already be mounted (the agent panel is always on the
+  // page), where no effect re-runs and the flag would sit unread. Tell it now.
+  if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('aether:tour-replay', { detail: id }))
+  }
 }
 
 /** The requested tour, without consuming it. */

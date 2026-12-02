@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { renderHook, waitFor } from '@testing-library/react'
+import { renderHook, waitFor, act } from '@testing-library/react'
 import { requestTourReplay, readTourReplay } from './replay'
 import { useTourAutoStart } from './useTourAutoStart'
 
@@ -65,6 +65,19 @@ describe('useTourAutoStart', () => {
     renderHook(() => useTourAutoStart('sharing', true))
     await Promise.resolve()
     expect(mocks.start).not.toHaveBeenCalled()
+  })
+
+  it('starts a replay when its context is already mounted', async () => {
+    mocks.tryAutoStart.mockResolvedValue(false)
+    renderHook(() => useTourAutoStart('agents', true))
+    // The mount itself finds no pending request.
+    await waitFor(() => expect(mocks.tryAutoStart).toHaveBeenCalledWith('agents'))
+    expect(mocks.start).not.toHaveBeenCalled()
+
+    act(() => requestTourReplay('agents'))
+
+    expect(mocks.start).toHaveBeenCalledWith('agents', { force: true })
+    expect(readTourReplay()).toBeNull()
   })
 
   it('leaves a replay meant for another tour alone', async () => {
