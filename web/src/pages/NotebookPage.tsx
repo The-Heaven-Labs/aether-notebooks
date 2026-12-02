@@ -21,6 +21,7 @@ import { useNotebookKeyboardShortcuts } from '../hooks/useNotebookKeyboardShortc
 import { ConnectorSelector } from '../components/ConnectorSelector'
 import { TOUR_ANCHOR } from '../onboarding/anchors'
 import { emitTourEvent } from '../onboarding/events'
+import { useTourAutoStart } from '../onboarding/useTourAutoStart'
 
 // Panels that only appear on demand: load them when opened instead of with
 // the notebook page.
@@ -1293,6 +1294,13 @@ export function NotebookPage() {
 
   const runningCount = runningCells.size
   const schemaConnectorId = notebookConnectorId || null
+
+  // The notebook tour starts on any notebook entry once its cells are on
+  // screen, not only through the first-run redirect. The provider gates the
+  // decision (unseen or resumable, kill switch, no active tour); `activeRef`
+  // there makes the redirect's force start and this hook idempotent together.
+  useTourAutoStart('notebook', !isLoading && localCells.length > 0)
+
   // The notebook tour's add-cell anchor sits after the first code cell, so
   // "add a cell" inserts beside the example instead of above the intro (which
   // would leave an empty cell shadowing steps 2 and 3 on a replay).

@@ -11,12 +11,10 @@ import {
 } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AuthContext } from '../hooks/useAuth'
+import { onboardingDisabled } from './killSwitch'
 import { getOnboarding, patchOnboarding, type OnboardingPatch } from './progressApi'
 import { TOURS } from './tours'
-import type { OnboardingDoc, TourId, TourStatus } from './types'
-
-/** Local escape hatch: setting this key to "1" disables every auto-start. */
-const KILL_SWITCH = 'aether:onboarding:disabled'
+import type { OnboardingDoc, TourId, TourProgress, TourStatus } from './types'
 
 export interface ActiveTour {
   id: TourId
@@ -48,7 +46,8 @@ interface ToursContextValue {
   canAutoStart: (id: TourId) => boolean
   /**
    * Refetches progress from the server and starts `id` only if it is still
-   * unseen there. Returns whether a tour was started.
+   * unseen there, or "seen" with a mid-tour step to resume. Returns whether a
+   * tour was started.
    */
   tryAutoStart: (id: TourId) => Promise<boolean>
   /** Re-reads progress after a failed load (the Guides "Try again" action). */
@@ -100,22 +99,25 @@ export function useTours(): ToursContextValue {
   return ctx ?? DISABLED_TOURS
 }
 
-function killSwitchOn(): boolean {
-  // Read at render/call time: this is a dev escape hatch, not reactive state.
-  // There is no storage subscription, so a change applies on the next render
-  // (or the next explicit tryAutoStart call).
-  if (typeof localStorage === 'undefined') return false
-  try {
-    return localStorage.getItem(KILL_SWITCH) === '1'
-  } catch {
-    // Storage can throw when disabled (private mode, blocked cookies); treat
-    // it as "not set" so onboarding still works for those users.
-    return false
-  }
-}
-
 function findTour(id: TourId) {
   return TOURS.find(t => t.id === id)
+}
+
+/**
+ * A "seen" tour left mid-way has a real resume point. Step 0 means "no resume
+ * point" (the tour was only opened); a step at/after the end is a completed
+ * run whose status write has not landed yet.
+ */
+function isResumable(
+  progress: TourProgress | undefined,
+  length: number,
+): progress is TourProgress & { status: 'seen'; step: number } {
+  return (
+    progress?.status === 'seen' &&
+    typeof progress.step === 'number' &&
+    progress.step > 0 &&
+    progress.step < length
+  )
 }
 
 /** Merges one PATCH's fields into a document, mirroring the server's merge. */
@@ -210,7 +212,10 @@ export function TourProvider({ children }: { children: ReactNode }) {
   // A failed refetch after a successful load keeps the last document; only a
   // failure with no data at all makes progress unavailable.
   const unavailable = query.isError && doc === undefined
-  const disabled = killSwitchOn()
+  // Read at render/call time: this is a dev escape hatch, not reactive state.
+  // There is no storage subscription, so a change applies on the next render
+  // (or the next explicit tryAutoStart call).
+  const disabled = onboardingDisabled()
 
   const status = useCallback(
     (id: TourId): TourViewStatus => doc?.tours?.[id]?.status ?? 'unseen',
@@ -276,19 +281,16 @@ export function TourProvider({ children }: { children: ReactNode }) {
     attempted.current.add(id)
 
     const stored = cached.tours?.[id]
-    const resumable =
-      !opts?.force &&
-      stored?.status === 'seen' &&
-      typeof stored.step === 'number' &&
-      stored.step > 0 &&
-      stored.step < tour.steps.length
+    const resumable = !opts?.force && isResumable(stored, tour.steps.length)
 
     let requested = 0
     if (!opts?.force) {
       if (opts?.at !== undefined) {
         if (Number.isFinite(opts.at)) requested = opts.at
       } else if (resumable) {
-        requested = stored.step as number
+        // `resumable` aliases the predicate, so TS does not narrow `stored`
+        // through it; the predicate guarantees a numeric step here.
+        requested = (stored as TourProgress).step as number
       }
     }
     const index = Math.min(Math.max(Math.trunc(requested), 0), tour.steps.length - 1)
@@ -307,7 +309,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
     // would land the pre-write server document in the cache and clobber the
     // write (the same window the focus gate closes).
     if (activeRef.current !== null || pending.current > 0) return false
-    if (killSwitchOn()) return false
+    if (onboardingDisabled()) return false
 
     // The cache may hold an "unseen" left over from another tab (or be older
     // than a durable skip/complete) because staleTime keeps it fresh forever.
@@ -322,8 +324,13 @@ export function TourProvider({ children }: { children: ReactNode }) {
     if (error || !data) return false
 
     if (data.legacy) return false
-    if ((data.tours?.[id]?.status ?? 'unseen') !== 'unseen') return false
-    if (!findTour(id)) return false
+    const tour = findTour(id)
+    if (!tour) return false
+    // Unseen tours start; a "seen" tour with a mid-way step resumes. Completed,
+    // skipped, and seen-at-0 tours never auto-start.
+    const progress = data.tours?.[id]
+    const state = progress?.status ?? 'unseen'
+    if (state !== 'unseen' && !isResumable(progress, tour.steps.length)) return false
 
     // start() claims activeRef synchronously. Two concurrent tryAutoStart calls
     // cannot both start: whichever refetch resolves second sees activeRef set
@@ -397,12 +404,16 @@ export function TourProvider({ children }: { children: ReactNode }) {
       if (!doc || doc.legacy) return false
       // The state closure is stale within a single commit; the ref is not.
       if (activeRef.current !== null) return false
-      if (!findTour(id)) return false
-      if (status(id) !== 'unseen') return false
+      const tour = findTour(id)
+      if (!tour) return false
       if (attempted.current.has(id)) return false
-      return true
+      const progress = doc.tours?.[id]
+      const state = progress?.status ?? 'unseen'
+      // Resume is an auto-start too: a "seen" tour with a mid-way step picks up
+      // where the user left it (tryAutoStart re-checks against the server).
+      return state === 'unseen' || isResumable(progress, tour.steps.length)
     },
-    [disabled, doc, ready, status, unavailable],
+    [disabled, doc, ready, unavailable],
   )
 
   const value = useMemo<ToursContextValue>(

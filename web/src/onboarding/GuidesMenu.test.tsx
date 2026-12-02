@@ -25,6 +25,7 @@ vi.mock('./tours', () => ({
     { id: 'files', label: 'Files & folders', steps: [] },
     { id: 'dashboards', label: 'Dashboards', steps: [] },
     { id: 'connectors', label: 'Connectors', requiresAgents: true, steps: [] },
+    { id: 'sharing', label: 'Sharing', steps: [] },
   ],
 }))
 
@@ -73,6 +74,7 @@ function stubNarrowViewport() {
 describe('GuidesMenu', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    sessionStorage.clear()
     mocks.unavailable = false
     mocks.ready = true
     mocks.active = null
@@ -113,16 +115,57 @@ describe('GuidesMenu', () => {
     )
   })
 
-  it('starts a tour from the top, closes, and returns focus to the trigger', async () => {
+  it('starts a page-anchored tour in place from the top', async () => {
     const user = userEvent.setup()
     renderMenu()
     await user.click(trigger())
 
-    await user.click(screen.getByRole('button', { name: /dashboards/i }))
+    await user.click(screen.getByRole('button', { name: /files & folders/i }))
 
-    expect(mocks.start).toHaveBeenCalledWith('dashboards', { force: true })
+    expect(mocks.start).toHaveBeenCalledWith('files', { force: true })
+    expect(sessionStorage.getItem('aether:tour:replay')).toBeNull()
     expect(screen.queryByRole('group', { name: 'Guides' })).toBeNull()
     expect(trigger()).toHaveFocus()
+  })
+
+  it('resumes a seen tour instead of restarting it', async () => {
+    mocks.status.mockImplementation((id: string) => (id === 'files' ? 'seen' : 'unseen'))
+    const user = userEvent.setup()
+    renderMenu()
+    await user.click(trigger())
+
+    await user.click(screen.getByRole('button', { name: /files & folders/i }))
+
+    expect(mocks.start).toHaveBeenCalledWith('files', undefined)
+  })
+
+  it('hands a context tour to its page instead of starting centered cards', async () => {
+    const user = userEvent.setup()
+    renderMenu()
+    await user.click(trigger())
+
+    const dashboards = screen.getByRole('button', { name: /dashboards/i })
+    // The row tells the user how to continue once the menu closes.
+    expect(dashboards).toHaveAttribute('title', 'Open a dashboard')
+    await user.click(dashboards)
+
+    expect(sessionStorage.getItem('aether:tour:replay')).toBe('dashboards')
+    expect(mocks.start).not.toHaveBeenCalled()
+    expect(screen.queryByRole('group', { name: 'Guides' })).toBeNull()
+  })
+
+  it('leaves a panel-anchored tour to the panel it lives in', async () => {
+    const user = userEvent.setup()
+    renderMenu()
+    await user.click(trigger())
+
+    const sharing = screen.getByRole('button', { name: /sharing/i })
+    expect(sharing).toHaveAttribute('title', "Open a resource's Permissions panel")
+    await user.click(sharing)
+
+    expect(sessionStorage.getItem('aether:tour:replay')).toBe('sharing')
+    expect(mocks.start).not.toHaveBeenCalled()
+    expect(screen.queryByRole('group', { name: 'Guides' })).toBeNull()
   })
 
   it('shows a loading line until progress is ready, then the rows', async () => {
@@ -170,7 +213,8 @@ describe('GuidesMenu', () => {
     expect(connectors).not.toHaveAttribute('aria-disabled')
 
     await user.click(connectors)
-    expect(mocks.start).toHaveBeenCalledWith('connectors', { force: true })
+    // Page-anchored: the menu hands the replay to the Connectors page.
+    expect(sessionStorage.getItem('aether:tour:replay')).toBe('connectors')
   })
 
   it('opens the sample notebook', async () => {

@@ -1,3 +1,4 @@
+import { StrictMode, type ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 
@@ -16,6 +17,11 @@ vi.mock('./progressApi', () => ({
 }))
 
 import { useStarterNotebook } from './useStarterNotebook'
+
+/** StrictMode double-invokes mount effects: the pending/mounted refs must survive. */
+const strictWrapper = ({ children }: { children: ReactNode }) => (
+  <StrictMode>{children}</StrictMode>
+)
 
 describe('useStarterNotebook', () => {
   beforeEach(() => {
@@ -95,5 +101,32 @@ describe('useStarterNotebook', () => {
     })
 
     expect(mocks.navigate).not.toHaveBeenCalled()
+  })
+
+  it('navigates on success under StrictMode', async () => {
+    const { result } = renderHook(() => useStarterNotebook(), { wrapper: strictWrapper })
+
+    let opened = false
+    await act(async () => {
+      opened = await result.current.open()
+    })
+
+    expect(opened).toBe(true)
+    expect(mocks.navigate).toHaveBeenCalledWith('/notebooks/nb-1')
+  })
+
+  it('reports a failure and resets pending under StrictMode', async () => {
+    mocks.create.mockRejectedValue(new Error('offline'))
+    const { result } = renderHook(() => useStarterNotebook(), { wrapper: strictWrapper })
+
+    let opened = true
+    await act(async () => {
+      opened = await result.current.open()
+    })
+
+    expect(opened).toBe(false)
+    expect(mocks.navigate).not.toHaveBeenCalled()
+    expect(result.current.error).toBe('Could not open the sample notebook. Try again.')
+    expect(result.current.pending).toBe(false)
   })
 })

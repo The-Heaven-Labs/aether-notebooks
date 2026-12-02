@@ -14,7 +14,14 @@ export function useStarterNotebook() {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => () => { mounted.current = false }, [])
+  // Set in the effect body, not just the initial ref: StrictMode mounts,
+  // unmounts (cleanup sets false) and mounts again on the same instance, so a
+  // cleanup-only effect would leave the ref false for the life of the hook and
+  // every open() would silently skip navigation.
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
   const open = useCallback(async () => {
     // The ref, not the state, is the in-flight gate: two clicks in the same

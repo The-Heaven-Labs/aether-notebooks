@@ -19,6 +19,7 @@ import { useSessionSharing } from '../hooks/useSessionSharing'
 import { TOUR_ANCHOR } from '../onboarding/anchors'
 import { emitTourEvent } from '../onboarding/events'
 import { useTourAutoStart } from '../onboarding/useTourAutoStart'
+import { useTours } from '../onboarding/TourProvider'
 
 export { CompactionDivider } from './AgentChatTranscript'
 
@@ -641,11 +642,22 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
 
   // The Agents tour only makes sense once the org has an agent to select.
   useTourAutoStart('agents', agents.length > 0)
+  const { active: activeTour } = useTours()
 
   // Typing `/` opens the command picker; the Agents tour advances on it.
   useEffect(() => {
     if (showSlashPicker) emitTourEvent('slash.opened')
   }, [showSlashPicker])
+
+  // Step 5 (index 4) explains the session controls, not the composer. The
+  // skills step advanced as soon as the picker opened, so clear the draft and
+  // close it there — otherwise the picker floats over the controls the next
+  // step points at.
+  useEffect(() => {
+    if (activeTour?.id !== 'agents' || activeTour.index !== 4) return
+    setShowSlashPicker(false)
+    setInput('')
+  }, [activeTour])
 
   const MODEL_CONFIG_KEY = 'aether:lastModelConfigId'
   const REASONING_EFFORT_KEY = 'aether:lastReasoningEffort'

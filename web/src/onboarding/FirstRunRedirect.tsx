@@ -1,27 +1,15 @@
 import { useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { onboardingDisabled } from './killSwitch'
 import { createStarterNotebook } from './progressApi'
 import type { OnboardingDoc } from './types'
 
-/** Local escape hatch shared with the provider's auto-start gate. */
-const KILL_SWITCH = 'aether:onboarding:disabled'
 /** The first-run redirect happens at most once per browser session. */
 const REDIRECTED = 'aether:firstLightRedirected'
 
 interface Props {
   doc: OnboardingDoc | undefined
   pathname: string
-}
-
-function killSwitchOn(): boolean {
-  if (typeof localStorage === 'undefined') return false
-  try {
-    return localStorage.getItem(KILL_SWITCH) === '1'
-  } catch {
-    // Storage can throw when blocked (private mode); treat it as unset so
-    // onboarding still works for those users.
-    return false
-  }
 }
 
 function alreadyRedirected(): boolean {
@@ -55,7 +43,7 @@ export function FirstRunRedirect({ doc, pathname }: Props) {
     if (doc.legacy) return
     if (doc.tours?.notebook) return
     if (pathname !== '/') return
-    if (killSwitchOn()) return
+    if (onboardingDisabled()) return
     if (alreadyRedirected()) return
 
     started.current = true

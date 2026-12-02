@@ -28,8 +28,6 @@ const ESTIMATED_HEIGHT = 190
 const MOBILE_BREAKPOINT = 768
 /** The reticle's breathing room around the anchored element. */
 const CUTOUT_PADDING = 6
-/** On mobile the anchored control sits about a third of the way down. */
-const MOBILE_ANCHOR_RATIO = 0.3
 
 const MOTION = 'top 0.15s ease, left 0.15s ease, width 0.15s ease, height 0.15s ease'
 const POPOVER_MOTION = 'opacity 0.15s ease, transform 0.15s ease'
@@ -96,8 +94,11 @@ function readMeasuredAnchor(anchor: string | undefined): MeasuredAnchor | null {
  * The tour surface: a four-rectangle scrim around a real cutout (the anchored
  * control stays clickable), the instrument reticle, and the popover.
  *
- * The portal root is `pointer-events: none` so the hole is not swallowed by a
- * full-viewport div; the scrim rectangles and the popover opt back in.
+ * The whole portal is `pointer-events: none` — scrims included — so wheel and
+ * touch scrolling pass through to the page's own scroll container. Outside
+ * pointer interaction is blocked by a document-level capture guard instead:
+ * a click outside the cutout and the popover is swallowed before it reaches
+ * the page, while the cutout stays live.
  */
 export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
   const step = tour.steps[index]
@@ -125,6 +126,13 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
 
   const popoverRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
+  // The live cutout, read by the document capture guard. A ref keeps the
+  // listeners stable across step and scroll changes.
+  const cutRef = useRef<Rect | null>(null)
+  // Set just before the tour clicks an anchored control itself ("Do it for
+  // me"): that synthetic click has no pointer coordinates, so the cutout
+  // test would reject it.
+  const allowClickRef = useRef(false)
   // The step whose event has already advanced the tour. Two identical events
   // in one tick (run clicked, run completed) must not skip a step.
   const advancedFor = useRef<string | null>(null)
@@ -172,25 +180,16 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
     return () => cancelAnimationFrame(frame)
   }, [tour.id, index])
 
-  // Scroll the anchor into view once per step, then measure. A second rAF
-  // measure catches a smooth-scroll ancestor without ever scrolling again.
+  // Scroll the anchor into view once per step, then measure. `scrollIntoView`
+  // walks the anchor's actual scrollable ancestor, so it works on mobile too
+  // (where the scroller is often an inner `main`, not the window). A second
+  // rAF measure catches a smooth-scroll ancestor without ever scrolling again.
   // The measurement closure lives inside the effect so this stays a pure
   // external-DOM sync (the compiler's set-state-in-effect heuristic).
   useLayoutEffect(() => {
     if (anchor) {
       const hit = resolveAnchor(anchor)
-      if (hit) {
-        if (isMobile) {
-          const delta = hit.rect.top - window.innerHeight * MOBILE_ANCHOR_RATIO
-          try {
-            window.scrollBy({ top: delta, left: 0, behavior: 'auto' })
-          } catch {
-            // Environments without scrolling (jsdom) measure the unmoved rect.
-          }
-        } else {
-          hit.el.scrollIntoView?.({ block: 'center', inline: 'nearest' })
-        }
-      }
+      hit?.el.scrollIntoView?.({ block: 'center', inline: 'nearest' })
     }
     const measure = () => {
       const next = readMeasuredAnchor(anchor)
@@ -210,7 +209,7 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
       clearTimeout(settleSoon)
       clearTimeout(settleLate)
     }
-  }, [index, anchor, isMobile])
+  }, [index, anchor])
 
   // Re-measure on viewport changes, at most once per frame. Deliberately does
   // not scroll: only the step change may move the page under the user.
@@ -277,6 +276,20 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
     setSize(prev => (prev.height === height ? prev : { width: POPOVER_WIDTH, height }))
   }, [index, step?.title, step?.body, viewport])
 
+  // Keep the guard's cutout current without re-registering its listeners.
+  const cutPadding = step?.padding ?? CUTOUT_PADDING
+  useLayoutEffect(() => {
+    const r = measured?.rect
+    cutRef.current = r
+      ? {
+          top: r.top - cutPadding,
+          left: r.left - cutPadding,
+          width: r.width + cutPadding * 2,
+          height: r.height + cutPadding * 2,
+        }
+      : null
+  }, [measured, cutPadding])
+
   // Focus enters the popover, Tab stays inside, and focus returns to the
   // invoking element when the overlay unmounts.
   useFocusTrap(popoverRef, true)
@@ -291,20 +304,35 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
     }
   }, [index])
 
-  // Menus close on document-level mousedown. React 19 delegates portal events
-  // to the portal container (<body>), so stopping on the root would also
-  // swallow the popover's own onClick. Stopping at the container runs after
-  // React's delegated dispatch and before document-level handlers.
+  // Menus close on document-level mousedown, and the page stays interactive
+  // wherever the scrim does not paint. The scrim is pointer-transparent (so
+  // wheel/touch scroll normally), which leaves a capture guard as the only
+  // thing standing between an outside click and the page under the scrim.
+  // Capture at document runs before any page listener, so preventDefault +
+  // stopPropagation there cancels the click everywhere else; the popover and
+  // the cutout are the two places a click may continue.
   useEffect(() => {
-    const root = rootRef.current
-    if (!root) return
-    const stop = (e: Event) => {
-      if (e.target instanceof Node && root.contains(e.target)) e.stopPropagation()
+    const guard = (e: MouseEvent) => {
+      if (allowClickRef.current) {
+        allowClickRef.current = false
+        return
+      }
+      const target = e.target
+      if (target instanceof Node && popoverRef.current?.contains(target)) return
+      const cut = cutRef.current
+      if (cut) {
+        const { clientX: x, clientY: y } = e
+        if (x >= cut.left && x <= cut.left + cut.width && y >= cut.top && y <= cut.top + cut.height) {
+          return
+        }
+      }
+      e.preventDefault()
+      e.stopPropagation()
     }
-    const types = ['mousedown', 'pointerdown', 'click'] as const
-    for (const type of types) document.body.addEventListener(type, stop)
+    const types = ['mousedown', 'click'] as const
+    for (const type of types) document.addEventListener(type, guard, true)
     return () => {
-      for (const type of types) document.body.removeEventListener(type, stop)
+      for (const type of types) document.removeEventListener(type, guard, true)
     }
   }, [])
 
@@ -474,7 +502,7 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
         <div
           className="tour-scrim"
           aria-hidden="true"
-          style={{ position: 'fixed', inset: 0, pointerEvents: 'auto' }}
+          style={{ position: 'fixed', inset: 0, pointerEvents: 'none' }}
         />
       )}
 
@@ -522,7 +550,14 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
               type="button"
               onClick={() => {
                 const hit = resolveAnchor(anchor)
-                if (hit && !isDisabled(hit.el)) hit.el.click()
+                if (hit && !isDisabled(hit.el)) {
+                  allowClickRef.current = true
+                  try {
+                    hit.el.click()
+                  } finally {
+                    allowClickRef.current = false
+                  }
+                }
               }}
               style={styles.textButton}
             >
@@ -536,7 +571,7 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
             </button>
           ) : null}
           <button type="button" onClick={onNext} style={styles.primaryButton}>
-            {step.primaryLabel ?? (isLast ? 'Done' : 'Next')}
+            {step.primaryLabel ?? (waiting ? 'Skip for now' : isLast ? 'Done' : 'Next')}
           </button>
         </div>
       </div>
@@ -554,7 +589,7 @@ function ScrimRect({ style }: { style: CSSProperties }) {
     <div
       className="tour-scrim"
       aria-hidden="true"
-      style={{ position: 'fixed', pointerEvents: 'auto', transition: MOTION, ...style }}
+      style={{ position: 'fixed', pointerEvents: 'none', transition: MOTION, ...style }}
     />
   )
 }
@@ -683,7 +718,7 @@ const styles: Record<string, CSSProperties> = {
     padding: '7px 14px',
     background: 'transparent',
     border: '1px solid var(--border)',
-    borderRadius: 6,
+    borderRadius: 4,
     fontSize: 13,
     fontWeight: 600,
     color: 'var(--text-secondary)',
@@ -693,7 +728,7 @@ const styles: Record<string, CSSProperties> = {
     padding: '7px 16px',
     background: 'var(--button-primary-bg)',
     border: 'none',
-    borderRadius: 6,
+    borderRadius: 4,
     fontSize: 13,
     fontWeight: 600,
     color: 'var(--button-primary-text)',

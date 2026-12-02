@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Compass } from 'lucide-react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api/client'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import type { Agent } from '../types/agent'
+import {
+  requestTourReplay,
+  startsInPlace,
+  tourReplayHint,
+  tourReplayPath,
+} from './replay'
 import { TOURS } from './tours'
 import { useTours, type TourViewStatus } from './TourProvider'
 import { useStarterNotebook } from './useStarterNotebook'
@@ -26,10 +33,12 @@ interface GuidesMenuProps {
  * outside the provider in tests, so `useTours` has a stable disabled fallback.
  */
 export function GuidesMenu({ onShowShortcuts }: GuidesMenuProps) {
-  const { start, status, unavailable, ready, active, retry } = useTours()
+  const { start, status, unavailable, ready, active, retry, doc } = useTours()
   const { open: openSample, pending, error: sampleError } = useStarterNotebook()
   const [open, setOpen] = useState(false)
   const isNarrow = useMediaQuery(768)
+  const navigate = useNavigate()
+  const { pathname } = useLocation()
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -54,6 +63,27 @@ export function GuidesMenu({ onShowShortcuts }: GuidesMenuProps) {
     setOpen(false)
     if (restoreFocus) triggerRef.current?.focus()
   }, [])
+
+  /**
+   * Replay a tour where it lives. A page-anchored tour starts in place when
+   * the user is already on its page; otherwise the intent is recorded and the
+   * destination's `useTourAutoStart` starts it once its data is ready. Tours
+   * anchored inside a panel (Permissions, agent panel) only record the intent:
+   * the panel must be opened by the user, so a start here would show centered
+   * cards behind a scrim.
+   */
+  const replay = useCallback((tourId: (typeof TOURS)[number]['id']) => {
+    const target = tourReplayPath(tourId, doc)
+    if (target === pathname && startsInPlace(tourId, target)) {
+      close(true)
+      // A mid-way "seen" tour resumes; finished ones restart from step 1.
+      start(tourId, status(tourId) === 'seen' ? undefined : { force: true })
+      return
+    }
+    requestTourReplay(tourId)
+    close(true)
+    if (target) navigate(target)
+  }, [close, doc, navigate, pathname, start, status])
 
   // A tour can start from elsewhere (auto-start, deep link) while the panel is
   // open. Closing on `active` avoids two surfaces competing for Escape. The
@@ -131,21 +161,25 @@ export function GuidesMenu({ onShowShortcuts }: GuidesMenuProps) {
               const state = status(tour.id)
               const blocked = Boolean(tour.requiresAgents) && noAgents
               const label = blocked ? 'Needs an agent' : STATUS_LABEL[state]
+              const hint = tourReplayHint(tour.id)
               return (
                 <button
                   key={tour.id}
                   type="button"
                   aria-disabled={blocked ? 'true' : undefined}
+                  title={hint ?? undefined}
                   onClick={() => {
                     // aria-disabled does not block activation on its own.
                     if (blocked) return
-                    close(true)
-                    start(tour.id, { force: true })
+                    replay(tour.id)
                   }}
                   className="guides-menu-item"
                   style={{ ...styles.item, ...(blocked ? styles.itemDisabled : null) }}
                 >
-                  <span style={styles.itemLabel}>{tour.label}</span>
+                  <span style={styles.labelGroup}>
+                    <span style={styles.itemLabel}>{tour.label}</span>
+                    {hint && <span style={styles.hint}>{hint}</span>}
+                  </span>
                   <span
                     style={{
                       ...styles.state,
@@ -265,6 +299,14 @@ const styles: Record<string, React.CSSProperties> = {
   secondaryItem: { color: 'var(--text-secondary)' },
   itemDisabled: { opacity: 0.5, cursor: 'default' },
   itemLabel: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  labelGroup: { display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 },
+  hint: {
+    fontSize: 11,
+    color: 'var(--text-muted)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
   state: {
     flexShrink: 0,
     fontFamily: 'var(--font-mono)',

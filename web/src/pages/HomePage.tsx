@@ -23,6 +23,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog'
 import { resolveInitialHomeFolder } from '../utils/homeFolder'
 import { formatFolderPath } from '../utils/folderPath'
 import { StartHereCard } from '../onboarding/StartHereCard'
+import { onboardingDisabled } from '../onboarding/killSwitch'
 import { TOUR_ANCHOR } from '../onboarding/anchors'
 import { useTours } from '../onboarding/TourProvider'
 import { useTourAutoStart } from '../onboarding/useTourAutoStart'
@@ -855,8 +856,17 @@ export function HomePage() {
   // Only at the root or the user's own home folder: the card points at the
   // starter notebook, which does not exist anywhere else.
   const atHomeOrRoot = !folderID || folderID === readHomeFolderID()
+  // Once the user skipped the notebook tour (or disabled onboarding locally),
+  // the fallback card is nagging, not helping.
+  const startHereStatus = status('notebook')
   const showStartHere =
-    !!doc && !doc.legacy && !doc.checklist_dismissed && status('notebook') !== 'completed' && atHomeOrRoot
+    !!doc &&
+    !doc.legacy &&
+    !doc.checklist_dismissed &&
+    startHereStatus !== 'completed' &&
+    startHereStatus !== 'skipped' &&
+    !onboardingDisabled() &&
+    atHomeOrRoot
 
   // The notebook tour goes first: a brand-new user meets the sample notebook
   // before being shown around the listing they will come back to later.

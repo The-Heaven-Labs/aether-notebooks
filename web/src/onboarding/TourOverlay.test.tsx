@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen, act, waitFor } from '@testing-library/react'
+import { render, screen, act, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { TourOverlay } from './TourOverlay'
 import { TOUR_ANCHOR } from './anchors'
@@ -310,7 +310,8 @@ describe('TourOverlay', () => {
       await waitFor(() => expect(doc.querySelector('[data-tour-cutout]')).not.toBeNull())
       const scrims = doc.querySelectorAll<HTMLElement>('.tour-scrim')
       expect(scrims).toHaveLength(4)
-      scrims.forEach(scrim => expect(scrim.style.pointerEvents).toBe('auto'))
+      // The scrim is paint-only: wheel and touch must reach the page below.
+      scrims.forEach(scrim => expect(scrim.style.pointerEvents).toBe('none'))
       expect(doc.querySelector<HTMLElement>('.tour-root')?.style.pointerEvents).toBe('none')
       expect(doc.querySelector<HTMLElement>('[data-tour-cutout]')?.style.pointerEvents).toBe('none')
     } finally {
@@ -343,14 +344,13 @@ describe('TourOverlay', () => {
 
   it('docks the card to the bottom on mobile and skips placement', async () => {
     const el = appendAnchor('sidebar.files')
+    const scrollIntoView = vi.fn()
+    el.scrollIntoView = scrollIntoView
     const width = window.innerWidth
     const height = window.innerHeight
-    const originalScrollBy = window.scrollBy
-    const scrollBy = vi.fn()
     const restoreMatchMedia = stubMatchMedia(true)
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 500 })
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
-    Object.defineProperty(window, 'scrollBy', { configurable: true, writable: true, value: scrollBy })
     try {
       render(<TourOverlay {...baseProps} />)
       const dialog = screen.getByRole('dialog')
@@ -363,10 +363,11 @@ describe('TourOverlay', () => {
       expect(dialog.style.overflowY).toBe('auto')
       expect(dialog.style.maxHeight).toContain('100dvh')
       expect(dialog.style.paddingBottom).toContain('safe-area-inset-bottom')
-      await waitFor(() => expect(scrollBy).toHaveBeenCalled())
+      // scrollIntoView walks the anchor's real scrollable ancestor (the cursor
+      // body on mobile is an inner `main`, not the window).
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center', inline: 'nearest' }))
     } finally {
       restoreMatchMedia()
-      Object.defineProperty(window, 'scrollBy', { configurable: true, writable: true, value: originalScrollBy })
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
       el.remove()
@@ -414,16 +415,69 @@ describe('TourOverlay', () => {
     }
   })
 
-  it('stops overlay pointer events from reaching document handlers', async () => {
-    const spy = vi.fn()
-    document.addEventListener('mousedown', spy)
+  it('swallows a click outside the cutout before it reaches the page', async () => {
+    const el = appendAnchor('sidebar.files')
+    const onDocumentClick = vi.fn()
+    const onPageClick = vi.fn()
+    const pageButton = document.createElement('button')
+    pageButton.addEventListener('click', onPageClick)
+    document.body.appendChild(pageButton)
+    document.addEventListener('click', onDocumentClick)
+    try {
+      const { container } = render(<TourOverlay {...baseProps} />)
+      await waitFor(() => expect(container.ownerDocument.querySelector('[data-tour-cutout]')).not.toBeNull())
+
+      // The scrim is pointer-transparent, so the event would otherwise land on
+      // whatever sits under it (here, the page body).
+      await userEvent.click(document.body)
+      expect(onDocumentClick).not.toHaveBeenCalled()
+
+      await userEvent.click(pageButton)
+      expect(onPageClick).not.toHaveBeenCalled()
+    } finally {
+      document.removeEventListener('click', onDocumentClick)
+      pageButton.remove()
+      el.remove()
+    }
+  })
+
+  it('lets a click through the cutout and at the popover', async () => {
+    const el = appendAnchor('sidebar.files')
+    const onDocumentClick = vi.fn()
+    document.addEventListener('click', onDocumentClick)
     try {
       render(<TourOverlay {...baseProps} />)
+      await waitFor(() => expect(document.querySelector('[data-tour-cutout]')).not.toBeNull())
+
+      // Coordinates inside the cutout: the anchored control stays live.
+      fireEvent.mouseDown(document.body, { clientX: 100, clientY: 110 })
+      fireEvent.click(document.body, { clientX: 100, clientY: 110, bubbles: true })
+      expect(onDocumentClick).toHaveBeenCalledTimes(1)
+
+      // The popover's own controls are never blocked.
       await userEvent.click(screen.getByRole('button', { name: /^next$/i }))
-      expect(spy).not.toHaveBeenCalled()
+      expect(onDocumentClick).toHaveBeenCalledTimes(2)
     } finally {
-      document.removeEventListener('mousedown', spy)
+      document.removeEventListener('click', onDocumentClick)
+      el.remove()
     }
+  })
+
+  it('labels a waiting step Skip for now instead of Next', async () => {
+    const onNext = vi.fn()
+    const advancing: TourDefinition = {
+      id: 'files', label: 'Files',
+      steps: [
+        { id: 'a', title: 'Run it', body: 'Press run.', advanceOn: 'cell.run' },
+        { id: 'b', title: 'Next up', body: 'Keep going.' },
+      ],
+    }
+    render(<TourOverlay tour={advancing} index={0} onNext={onNext} onBack={vi.fn()} onSkip={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: /^next$/i })).toBeNull()
+    const skipForNow = screen.getByRole('button', { name: /skip for now/i })
+    expect(skipForNow).toBeEnabled()
+    await userEvent.click(skipForNow)
+    expect(onNext).toHaveBeenCalledOnce()
   })
 
   it('re-measures when the anchor box changes', async () => {

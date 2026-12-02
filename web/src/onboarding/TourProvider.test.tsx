@@ -224,6 +224,30 @@ describe('TourProvider', () => {
     expect(result.current.active).toEqual({ id: 'files', index: 0 })
   })
 
+  it('auto-starts a seen tour from its stored step', async () => {
+    store.docs[USER_A] = { ...emptyDoc(), tours: { files: { status: 'seen', step: 2 } } }
+    const { result } = await renderTours()
+    expect(result.current.canAutoStart('files')).toBe(true)
+
+    let started = false
+    await act(async () => {
+      started = await result.current.tryAutoStart('files')
+    })
+
+    expect(started).toBe(true)
+    expect(result.current.active).toEqual({ id: 'files', index: 2 })
+    // Resuming is not a new transition: nothing is written.
+    expect(store.patchAttempts).toBe(0)
+  })
+
+  it('does not auto-start a seen tour without a real resume point', async () => {
+    store.docs[USER_A] = { ...emptyDoc(), tours: { files: { status: 'seen', step: 0 } } }
+    const { result } = await renderTours()
+    expect(result.current.canAutoStart('files')).toBe(false)
+    expect(await result.current.tryAutoStart('files')).toBe(false)
+    expect(result.current.active).toBeNull()
+  })
+
   it('force restarts at zero and at jumps to a step', async () => {
     store.docs[USER_A] = { ...emptyDoc(), tours: { files: { status: 'seen', step: 1 } } }
     const { result } = await renderTours()
