@@ -17,7 +17,9 @@
 - Every Go test command runs through the disposable test DB script and keeps the repo's `-timeout 3m`:
   `bash scripts/go-test.sh ./internal/api/ -run 'TestName' -count=1 -v`
 - Frontend unit tests: `cd web && npm run test:run -- src/onboarding/<file>.test.ts`
-- Type check before every commit that touches `web/`: `cd web && npx tsc --noEmit`
+- Type-check and build before every commit that touches `web/`: `cd web && npm run build` (it runs
+  `tsc -b`; the root tsconfig is solution-style, so `npx tsc --noEmit` does not type-check the app
+  projects and can miss real errors).
 - Commit at the end of every task with the shown message (conventional commits; this branch is `feat/first-light-onboarding`).
 - Never commit to `main`.
 
