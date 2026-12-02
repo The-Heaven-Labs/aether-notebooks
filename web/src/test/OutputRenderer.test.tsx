@@ -360,6 +360,40 @@ describe('OutputRenderer truncation', () => {
   })
 })
 
+// ── View toggle vs. hideExport ───────────────────────────────────────────────
+
+describe('OutputRenderer view toggle', () => {
+  beforeEach(() => {
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 300 })
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => 800 })
+  })
+  afterEach(() => {
+    delete (HTMLElement.prototype as { offsetHeight?: unknown }).offsetHeight
+    delete (HTMLElement.prototype as { offsetWidth?: unknown }).offsetWidth
+  })
+
+  const tableOutput: Output = { type: 'table', data: { columns: [{ name: 'val', type: 'string' }], rows: [['a']] } }
+
+  it('hides the Table/Chart toggle when export is hidden and the surface is not interactive', async () => {
+    renderWithQuery(<OutputRenderer outputs={[tableOutput]} hideExport />)
+    await waitFor(() => expect(screen.getAllByText(/1 row/).length).toBeGreaterThan(0))
+    expect(screen.queryByRole('button', { name: /Table/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Chart/ })).toBeNull()
+  })
+
+  it('keeps the Table/Chart toggle when the surface can change the view mode', async () => {
+    renderWithQuery(<OutputRenderer outputs={[tableOutput]} hideExport onViewModeChange={vi.fn()} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: /Table/ })).toBeDefined())
+    expect(screen.getByRole('button', { name: /Chart/ })).toBeDefined()
+  })
+
+  it('keeps the Table/Chart toggle when export is not hidden', async () => {
+    renderWithQuery(<OutputRenderer outputs={[tableOutput]} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: /Table/ })).toBeDefined())
+    expect(screen.getByRole('button', { name: /Chart/ })).toBeDefined()
+  })
+})
+
 // ── Multi-cell selection & TSV copy ──────────────────────────────────────────
 
 describe('selection rectangle helpers', () => {

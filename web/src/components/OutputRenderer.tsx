@@ -860,7 +860,11 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
             ))}
           </div>
         )}
-        {!fixedView && (
+        {/* The view toggle is the notebook tour's anchor, so it must survive
+            hideExport on editor surfaces — but only there. Public notebooks,
+            embeds and presentation mode pass hideExport without an
+            onViewModeChange and keep the toggle hidden, as before. */}
+        {!fixedView && (!hideExport || !!onViewModeChange) && (
           <div style={styles.viewToggle}>
             <button
               style={{ ...styles.viewBtn, ...(view === 'table' ? styles.viewBtnActive : {}), display: 'flex', alignItems: 'center', gap: 4 }}
