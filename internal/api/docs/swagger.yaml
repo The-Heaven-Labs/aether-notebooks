@@ -213,6 +213,12 @@ definitions:
     properties:
       can_edit:
         type: boolean
+      cell_id:
+        description: |-
+          CellID is the matched cell for a notebook content hit, so the client can
+          deep-link to /notebooks/{id}#cell-{cellId}. Absent for every other case
+          (favorites, title-only hits, dashboard widget hits).
+        type: string
       folder_id:
         type: string
       folder_path:
@@ -414,6 +420,8 @@ definitions:
         type: string
       org_id:
         type: string
+      reasoning_effort:
+        type: string
       skill_ids:
         items:
           type: string
@@ -525,6 +533,12 @@ definitions:
         type: string
       is_default:
         type: boolean
+      is_demo:
+        description: |-
+          IsDemo marks the org's built-in sample connector (type "demo"). It is
+          hidden from management surfaces, pickers, search, and trash; the tour
+          layer and the starter notebook reach it deliberately.
+        type: boolean
       last_error:
         type: string
       last_failure_at:
@@ -564,12 +578,14 @@ definitions:
     - clickhouse
     - opensearch
     - databricks
+    - demo
     type: string
     x-enum-varnames:
     - ConnectorPostgres
     - ConnectorClickHouse
     - ConnectorOpenSearch
     - ConnectorDatabricks
+    - ConnectorDemo
   models.Dashboard:
     properties:
       created_at:
@@ -6049,6 +6065,72 @@ paths:
       summary: Import a notebook
       tags:
       - notebooks
+  /onboarding:
+    get:
+      description: Returns the caller's tour progress. Absent keys mean "not started".
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Get onboarding progress
+      tags:
+      - onboarding
+    patch:
+      consumes:
+      - application/json
+      description: Merges one tour transition and/or the checklist dismissal into
+        the caller's document.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "413":
+          description: Request Entity Too Large
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Update onboarding progress
+      tags:
+      - onboarding
+  /onboarding/starter-notebook:
+    post:
+      description: Idempotently creates the caller's first-run notebook (sample data,
+        three cells) and returns its id.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Ensure the starter notebook exists
+      tags:
+      - onboarding
   /org/attachments:
     post:
       consumes:
@@ -7956,6 +8038,36 @@ paths:
       security:
       - BearerAuth: []
       summary: Set a warehouse provisioner
+      tags:
+      - warehouses
+  /warehouses/{id}/test:
+    post:
+      description: 'Run a non-mutating end-to-end check of the warehouse''s ClickHouse
+        provisioner: connect, create a throwaway user, grant the mode''s read bundle
+        on up to three catalog tables, verify the grants are visible, drop the user,
+        and verify no identity or grant remains.'
+      parameters:
+      - description: Warehouse ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Test a warehouse provisioner
       tags:
       - warehouses
   /warehouses/{id}/validation:
