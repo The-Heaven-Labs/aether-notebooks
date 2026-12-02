@@ -2910,6 +2910,7 @@ export const notebookTour: TourDefinition = {
       title: 'Run this cell',
       body: 'This cell asks the sample dataset a question. Press Run — or let me press it for you.',
       advanceOn: 'cell.run',
+      clickToAdvance: true,
     },
     {
       id: 'notebook-output',
@@ -2923,6 +2924,7 @@ export const notebookTour: TourDefinition = {
       title: 'Add your own cell',
       body: 'Add a code cell and ask a different question. Not sure how? The agent can write it for you.',
       advanceOn: 'cell.added',
+      clickToAdvance: true,
     },
     {
       id: 'notebook-connector',
@@ -2936,6 +2938,7 @@ export const notebookTour: TourDefinition = {
       title: 'Turn the answer into a chart',
       body: 'Switch the output to Chart. Charts can be pinned to dashboards.',
       advanceOn: 'cell.view.changed',
+      clickToAdvance: true,
     },
     {
       id: 'notebook-share',
