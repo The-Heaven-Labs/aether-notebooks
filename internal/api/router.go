@@ -99,6 +99,10 @@ type Server struct {
 	// swappable behind internal/search.Searcher; NewServer always wires the
 	// PostgreSQL implementation.
 	searcher search.Searcher
+	// demoSeeder overrides ensureDemoConnector in tests (nil = the real
+	// seeder), so the optional sample-connector seed can be made to fail
+	// deterministically.
+	demoSeeder func(context.Context, string) (string, error)
 	// warehouseInvalidationLoop runs the Redis subscriber that applies other
 	// replicas' pooled-identity invalidations. It stops from Close; it is a
 	// no-op when no Redis client is configured.

@@ -284,6 +284,50 @@ func TestBackfillHealsOrgWithoutEveryoneGroup(t *testing.T) {
 	require.ElementsMatch(t, []string{"view", "use"}, actions)
 }
 
+// TestDemoConnectorACLEditSurvivesReseed pins that administrative edits to the
+// sample connector's ACL are authoritative: reseeding inserts the initial grant
+// only when it is absent, so it never rewrites an edited action list.
+func TestDemoConnectorACLEditSurvivesReseed(t *testing.T) {
+	srv := setupTestServer(t)
+	const email = "demo-acl-edit@example.com"
+	token := registerAndGetToken(t, srv, email, "Demo Org")
+	ctx := context.Background()
+	demo := demoConnectorRow(t, srv, token)
+	id, _ := demo["id"].(string)
+
+	var orgID, groupID string
+	require.NoError(t, srv.DB().Pool.QueryRow(ctx,
+		`SELECT org_id FROM connectors WHERE id = $1`, id).Scan(&orgID))
+	require.NoError(t, srv.DB().Pool.QueryRow(ctx,
+		`SELECT id FROM groups WHERE org_id = $1 AND name = 'Everyone'`, orgID).Scan(&groupID))
+
+	_, err := srv.DB().Pool.Exec(ctx,
+		`UPDATE acl_entries SET actions = ARRAY['view']
+		 WHERE resource_type = 'connector' AND resource_id = $1
+		   AND subject_type = 'group' AND subject_id = $2`, id, groupID)
+	require.NoError(t, err)
+
+	srv.BackfillDemoConnectors(ctx)
+
+	var actions []string
+	require.NoError(t, srv.DB().Pool.QueryRow(ctx,
+		`SELECT actions FROM acl_entries
+		 WHERE resource_type = 'connector' AND resource_id = $1
+		   AND subject_type = 'group' AND subject_id = $2`, id, groupID).Scan(&actions))
+	require.Equal(t, []string{"view"}, actions, "reseed must not revert the admin's ACL edit")
+
+	// Membership in the Everyone group is not required: permission resolution
+	// appends the org's Everyone group for every caller, so no group_members
+	// backfill is needed and the sample stays usable.
+	_, err = srv.DB().Pool.Exec(ctx, `DELETE FROM group_members WHERE group_id = $1`, groupID)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/connectors/"+id, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
 func TestDemoConnectorHiddenFromFolderRootAndRecent(t *testing.T) {
 	srv := setupTestServer(t)
 	token := registerAndGetToken(t, srv, "demo-roots@example.com", "Demo Org")

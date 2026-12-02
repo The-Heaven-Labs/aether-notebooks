@@ -11,6 +11,16 @@ import (
 	"github.com/the-heaven-labs/aether/internal/models"
 )
 
+// seedDemoConnector runs the sample-connector seeder, honoring the test seam.
+// Production callers all go through here so a failed seed is observable in one
+// place; a nil override runs the real ensureDemoConnector.
+func (s *Server) seedDemoConnector(ctx context.Context, q querier, orgID string) (string, error) {
+	if s.demoSeeder != nil {
+		return s.demoSeeder(ctx, orgID)
+	}
+	return s.ensureDemoConnector(ctx, q, orgID)
+}
+
 // ensureDemoConnector makes sure the org has exactly one built-in sample
 // connector and that every member can use it. Safe to call on every request:
 // the partial unique index arbitrates and the ACL upsert is idempotent. The
@@ -57,12 +67,17 @@ func (s *Server) ensureDemoConnector(ctx context.Context, q querier, orgID strin
 		return "", err
 	}
 
+	// DO NOTHING, not DO UPDATE: this row is the initial grant, and an admin's
+	// later ACL edit is authoritative — every subsequent seed must leave it
+	// alone. No group_members backfill is needed on sibling rows: permission
+	// resolution (callerGroupIDsQ in permissions.go) appends the org's
+	// Everyone group for every caller regardless of membership.
 	if _, err := q.Exec(ctx,
 		`INSERT INTO acl_entries (org_id, resource_type, resource_id, subject_type, subject_id, actions)
 		 SELECT $1, 'connector', $2::uuid, 'group', g.id, ARRAY['view','use']
 		   FROM groups g WHERE g.org_id = $1 AND g.name = 'Everyone'
 		 ON CONFLICT (resource_type, resource_id, subject_type, subject_id)
-		 DO UPDATE SET actions = EXCLUDED.actions`,
+		 DO NOTHING`,
 		orgID, id,
 	); err != nil {
 		return "", err

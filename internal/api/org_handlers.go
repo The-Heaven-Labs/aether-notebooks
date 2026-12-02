@@ -122,14 +122,17 @@ func (s *Server) handleOrgCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := s.ensureDemoConnector(ctx, tx, orgID); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to seed sample data")
-		return
-	}
-
 	if err := tx.Commit(ctx); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to commit")
 		return
+	}
+
+	// Seed the sample connector after the commit, on the pool rather than the
+	// transaction. It is a convenience, not part of org creation: a failure
+	// must never 500 the org or roll it back. The starter-notebook endpoint and
+	// the startup backfill heal a missing sample row later.
+	if _, err := s.seedDemoConnector(ctx, s.db.Pool, orgID); err != nil {
+		slog.Warn("seed demo connector for new org", "org_id", orgID, "error", err)
 	}
 
 	agent.SeedBuiltinTools(ctx, s.db.Pool, orgID)
