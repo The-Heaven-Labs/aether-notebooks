@@ -52,12 +52,9 @@ export function FirstRunRedirect({ doc, pathname }: Props) {
     const open = (notebookId: string) =>
       navigate(`/notebooks/${notebookId}?tour=first-notebook`, { replace: true })
 
-    // The server hands back the notebook it already created on a previous
-    // visit; only a first call needs the POST.
-    if (doc.starter_notebook_id) {
-      open(doc.starter_notebook_id)
-      return
-    }
+    // Always POST: the stored id may belong to another org (the server only
+    // validates it on POST), while this endpoint is idempotent and org-scoped,
+    // returning the caller's existing notebook or creating one.
     void createStarterNotebook()
       .then(({ notebook_id }) => open(notebook_id))
       .catch(() => {

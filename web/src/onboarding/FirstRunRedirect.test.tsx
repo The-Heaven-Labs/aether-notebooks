@@ -50,15 +50,16 @@ describe('FirstRunRedirect', () => {
     expect(sessionStorage.getItem('aether:firstLightRedirected')).toBe('1')
   })
 
-  it('reuses the stored starter notebook without creating another', async () => {
-    render(<FirstRunRedirect doc={doc({ starter_notebook_id: 'nb-9' })} pathname="/" />)
+  it('posts even with a stored id and navigates to the returned notebook', async () => {
+    createStarterMock.mockResolvedValue({ notebook_id: 'nb-org-scoped', created: false })
+    render(<FirstRunRedirect doc={doc({ starter_notebook_id: 'nb-other-org' })} pathname="/" />)
 
     await waitFor(() =>
-      expect(navigate).toHaveBeenCalledWith('/notebooks/nb-9?tour=first-notebook', {
+      expect(navigate).toHaveBeenCalledWith('/notebooks/nb-org-scoped?tour=first-notebook', {
         replace: true,
       }),
     )
-    expect(createStarterMock).not.toHaveBeenCalled()
+    expect(createStarterMock).toHaveBeenCalledTimes(1)
     expect(sessionStorage.getItem('aether:firstLightRedirected')).toBe('1')
   })
 
