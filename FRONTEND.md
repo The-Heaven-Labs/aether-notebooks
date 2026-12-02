@@ -1409,4 +1409,7 @@ Tour anchors are `data-tour` attributes drawn from `web/src/onboarding/anchors.t
 
 Progress lives in `users.onboarding` (GET/PATCH `/api/v1/onboarding`). Auto-start requires: unseen, not `legacy`, no active tour, no pending write, and `localStorage['aether:onboarding:disabled']` unset — the kill switch used by E2E fixtures and support. Auto-start goes through `useTours().tryAutoStart`, which refetches before deciding, so a stale cached `unseen` can never rewrite a durable skip. Every tour is replayable from Guides in the top bar; the first-run notebook is created by `POST /api/v1/onboarding/starter-notebook` and reached with `?tour=first-notebook`.
 
-`TourProvider` is mounted in `ProtectedRoute` (above the pages) so page-level `useTourAutoStart` works; `TourHost` lives in `AppShell` and never mounts on the bare App surface.
+`TourProvider` is mounted above the routes (inside `ProtectedRoute`'s provider wrapper) so page-level `useTourAutoStart` works and a tour survives navigation; `TourHost` lives in `AppShell` and never mounts on the bare App surface.
+
+Full per-step validation (anchors, cutouts, motion, reduced motion, a print per step):
+`ONBOARDING_VALIDATION=1 npx playwright test onboarding-validation.spec.ts --workers=1` (opt-in; skipped in CI).

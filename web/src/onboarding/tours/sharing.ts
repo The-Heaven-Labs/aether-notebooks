@@ -13,6 +13,6 @@ export const sharingTour: TourDefinition = {
     { id: 'sharing-access', anchor: TOUR_ANCHOR.sharing.panel, title: 'Access is explicit', body: "Roles don't grant access. Every resource has an owner and an ACL — nothing else." },
     { id: 'sharing-subjects', anchor: TOUR_ANCHOR.sharing.subjects, title: 'People, groups, everyone', body: 'Grant to a person, a group, or the whole org. Folder grants carry down to everything inside.' },
     { id: 'sharing-actions', anchor: TOUR_ANCHOR.sharing.actions, title: 'The smallest grant that works', body: 'View reads. Edit changes. Run executes. Share re-grants. Give only what the task needs.' },
-    { id: 'sharing-pending', anchor: TOUR_ANCHOR.sharing.pending, title: 'Invite before they arrive', body: 'Add an email that has no account yet. The access lands the first time they sign in.' },
+    { id: 'sharing-pending', anchor: TOUR_ANCHOR.sharing.subjects, title: 'Invite before they arrive', body: 'Add an email that has no account yet. The access lands the first time they sign in.' },
   ],
 }

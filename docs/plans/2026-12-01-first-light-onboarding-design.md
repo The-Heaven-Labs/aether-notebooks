@@ -348,7 +348,9 @@ Runs inside the open `PermissionsPanel`; readiness = panel visible.
 | 1 | `share.open` | Access is explicit | Roles don't grant access. Every resource has an owner and an ACL — nothing else. |
 | 2 | `share.subjects` | People, groups, everyone | Grant to a person, a group, or the whole org. Folder grants carry down to everything inside. |
 | 3 | `share.actions` | The smallest grant that works | View reads. Edit changes. Run executes. Share re-grants. Give only what the task needs. |
-| 4 | `share.pending` | Invite before they arrive | Add an email that has no account yet. The access lands the first time they sign in. |
+| 4 | `share.subjects` | Invite before they arrive | Add an email that has no account yet. The access lands the first time they sign in. |
+
+The pending-email option only exists while typing an address, and the scrim blocks the composer once step 2 is behind you; the final step therefore anchors the composer (where the invite starts) instead of the transient option.
 
 #### 6.6 Agents (6 steps)
 

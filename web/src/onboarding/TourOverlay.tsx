@@ -200,7 +200,16 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
     }
     measure()
     const frame = requestAnimationFrame(measure)
-    return () => cancelAnimationFrame(frame)
+    // Late layout (fonts, a session header appearing, smooth scrolling) can
+    // move or resize the anchor after the first paint. Settle it once more
+    // without scrolling; the ResizeObserver only sees size changes.
+    const settleSoon = setTimeout(measure, 200)
+    const settleLate = setTimeout(measure, 700)
+    return () => {
+      cancelAnimationFrame(frame)
+      clearTimeout(settleSoon)
+      clearTimeout(settleLate)
+    }
   }, [index, anchor, isMobile])
 
   // Re-measure on viewport changes, at most once per frame. Deliberately does
