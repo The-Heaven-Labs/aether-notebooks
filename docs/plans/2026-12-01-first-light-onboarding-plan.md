@@ -21,6 +21,10 @@
 - Commit at the end of every task with the shown message (conventional commits; this branch is `feat/first-light-onboarding`).
 - Never commit to `main`.
 
+**Test conventions (important):**
+- `internal/api` tests are `package api_test`. Use `setupTestServer(t)` and `registerAndGetToken(t, srv, email, org)`, and send requests with `srv.ServeHTTP(rec, req)` (`*api.Server` implements `http.Handler`). `srv.mux` is unexported and handler types are unexported — decode responses into local structs instead. For direct SQL, use the exported `srv.DB().Pool`.
+- Any task snippet below that shows `package api` or `srv.mux` is superseded by this convention.
+
 ---
 
 ## Phase 1 — Server: progress and sample data
@@ -473,7 +477,7 @@ func TestDemoExecutorSchemaAndDatabases(t *testing.T) {
 		t.Fatalf("new demo executor: %v", err)
 	}
 	dbs, err := ex.Databases(context.Background())
-	if err != nil || len(dbs) != 1 || dbs[0] != "sample" {
+	if err != nil || len(dbs) != 1 || dbs[0] != "main" {
 		t.Fatalf("databases = %v, %v", dbs, err)
 	}
 	schema, err := ex.Schema(context.Background())
@@ -499,9 +503,14 @@ func TestDemoExecutorAggregate(t *testing.T) {
 	if len(rs.Columns) != 4 || len(rs.Rows) == 0 {
 		t.Fatalf("unexpected shape: cols=%d rows=%d", len(rs.Columns), len(rs.Rows))
 	}
-	// Deterministic seed: the top row is a fixed region/channel pair.
-	if got := rs.Rows[0][0]; got != "North" {
-		t.Fatalf("top region = %v, want North", got)
+	// Deterministic but not pinned to a specific region: see the bounds and
+	// cross-run determinism assertions in internal/executor/demo_test.go.
+	var total int64
+	for _, row := range rs.Rows {
+		total += row[3].(int64)
+	}
+	if total != 24403 {
+		t.Fatalf("total units = %d, want 24403", total)
 	}
 }
 
@@ -748,7 +757,7 @@ func stripLeadingSQLComments(s string) string {
 func (d *DemoExecutor) TestConnection(ctx context.Context) error { return nil }
 
 func (d *DemoExecutor) Databases(ctx context.Context) ([]string, error) {
-	return []string{"sample"}, nil
+	return []string{"main"}, nil
 }
 
 func (d *DemoExecutor) Schema(ctx context.Context) (*SchemaInfo, error) {
@@ -903,7 +912,7 @@ func seedDemoSales(db *sql.DB) error {
 - [ ] **Step 5: Run the tests**
 
 Run: `bash scripts/go-test.sh ./internal/executor/ -run 'TestDemo' -count=1 -v`
-Expected: PASS. If `TestDemoExecutorAggregate` reports a different top region, adjust the assertion to the actual deterministic value **and** keep the seed unchanged; never change the seed to fit a test.
+Expected: PASS. The aggregate test asserts a deterministic total, not a specific top region; if it reports a different total, stop and report it rather than editing the seed.
 
 - [ ] **Step 6: Commit**
 

@@ -219,11 +219,13 @@ Schema (dataset `aether_retail_v1`):
 | `regions` | `region`, `manager` |
 | `products` | `product`, `category`, `unit_price` REAL |
 
-Behavior: `TestConnection` returns nil; `Databases` → `["sample"]`; `Schema` returns the three
-tables with column types; `Execute` applies `ApplyLimit` and `OutputLimits`, supports the existing
-parameter resolution, and is **read-only** — statements beginning with `INSERT`, `UPDATE`,
-`DELETE`, `CREATE`, `DROP`, `ALTER`, `ATTACH`, `PRAGMA` return
-`"Sample data is read-only. SQL, all yours — just read it."`.
+Behavior: `TestConnection` returns nil; `Databases` → `["main"]` (SQLite's real, queryable schema
+name — a label like `sample` would make the agent and SQL completion emit unqueryable
+`sample.sales`); `Schema` returns the three tables under `main` with column types; `Execute`
+resolves parameters, rejects anything that is not exactly one statement (a scanner splits outside
+strings and comments; `SELECT 1; PRAGMA query_only = OFF` is rejected), applies `ApplyLimit` and
+`OutputLimits`, and is **read-only** at two layers: the statement guard plus
+`PRAGMA query_only = ON` on the pinned connection.
 
 **Seeding.** `ensureDemoConnector(ctx, orgID)`:
 1. `INSERT INTO connectors (org_id, name, type, config_encrypted, is_demo, max_rows, timeout_seconds)`
