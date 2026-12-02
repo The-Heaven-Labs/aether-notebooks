@@ -29,6 +29,7 @@ export const TOUR_ANCHOR = {
     list: 'dashboards.list',
     create: 'dashboards.new',
     widgets: 'dashboard.widgets',
+    addWidget: 'dashboard.addWidget',
     variables: 'dashboard.variables',
     publish: 'dashboard.publish',
   },

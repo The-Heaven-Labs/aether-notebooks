@@ -328,15 +328,16 @@ data` (member), and `Ask the agent` (only when the org has an agent; otherwise t
 | 3 | `connectors.rowActions` | Test, edit, permissions | Test writes the health timeline. Permissions decide who may run through it — view alone never executes. |
 | 4 | `connectors.sample` | No data yet? | The sample dataset runs anywhere. Open the sample notebook to try SQL before your own data is connected. |
 
-#### 6.4 Dashboards (5 steps)
+#### 6.4 Dashboards (4 steps, editor)
+
+The tour runs in the editor, not the catalog. The scrim blocks page navigation, so a tour cannot span the list and a dashboard; the editor is where widgets, filters, and publishing mean anything. The Files tour already covers creating a dashboard.
 
 | # | Anchor | Title | Body |
 |---|---|---|---|
-| 1 | `dashboards.list` | Dashboards publish what notebooks find | A dashboard is a page of widgets: charts, tables, metrics, text, or a custom panel. |
-| 2 | `dashboards.new` | Start a draft | Create one, then add widgets from a notebook cell or a query of its own. |
-| 3 | `dashboard.widgets` | The widget vocabulary | Chart, table, metric, text, HTML panel, custom component. Each one reads a query — none of them stores a screenshot. |
-| 4 | `dashboard.variables` | One filter, every widget | Variables interpolate server-side, so a filter means the same number everywhere. |
-| 5 | `dashboard.publish` | Draft, then publish | Publish freezes a version. Viewers see the latest published one; you keep editing the draft. Restore any version. |
+| 1 | `dashboard.widgets` | Dashboards publish what notebooks find | A dashboard is a page of widgets: charts, tables, metrics, text, or a custom panel. |
+| 2 | `dashboard.addWidget` | Add a widget | Chart, table, metric, text, HTML panel, custom component. Each one reads a query — none of them stores a screenshot. |
+| 3 | `dashboard.variables` | One filter, every widget | Variables interpolate server-side, so a filter means the same number everywhere. |
+| 4 | `dashboard.publish` | Draft, then publish | Publish freezes a version. Viewers see the latest published one; you keep editing the draft. Restore any version. |
 
 #### 6.5 Sharing (4 steps)
 

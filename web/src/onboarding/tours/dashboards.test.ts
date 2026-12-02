@@ -5,23 +5,21 @@ import { dashboardsTour } from './dashboards'
 const DASHBOARD_ANCHORS = Object.values(TOUR_ANCHOR.dashboards)
 
 describe('dashboards tour', () => {
-  it('covers the Dashboards story in five steps', () => {
+  it('covers the editor story in four steps', () => {
     expect(dashboardsTour.id).toBe('dashboards')
-    expect(dashboardsTour.steps).toHaveLength(5)
+    expect(dashboardsTour.steps).toHaveLength(4)
   })
 
   it('walks the steps in order', () => {
     expect(dashboardsTour.steps.map(step => step.id)).toEqual([
-      'dashboards-list',
-      'dashboards-create',
       'dashboards-widgets',
+      'dashboards-add',
       'dashboards-variables',
       'dashboards-publish',
     ])
     expect(dashboardsTour.steps.map(step => step.title)).toEqual([
       'Dashboards publish what notebooks find',
-      'Start a draft',
-      'The widget vocabulary',
+      'Add a widget',
       'One filter, every widget',
       'Draft, then publish',
     ])

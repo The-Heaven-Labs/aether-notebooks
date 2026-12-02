@@ -14,7 +14,6 @@ import { RowAction } from '../components/RowActions'
 import { Bookmark, LayoutGrid, List, LayoutDashboard, Pencil, Trash2 } from 'lucide-react'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { TOUR_ANCHOR } from '../onboarding/anchors'
-import { useTourAutoStart } from '../onboarding/useTourAutoStart'
 
 const fmtDate = (d: string) => {
   const date = new Date(d)
@@ -60,7 +59,6 @@ export function DashboardsPage() {
     queryKey: ['dashboards'],
     queryFn: () => api.get<Dashboard[]>('/api/v1/dashboards'),
   })
-  useTourAutoStart('dashboards', !isLoading)
 
   const {
     ids: favoriteIds,

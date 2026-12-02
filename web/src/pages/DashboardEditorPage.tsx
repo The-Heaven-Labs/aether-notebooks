@@ -40,6 +40,7 @@ import { AppSettingsPanel } from '../components/AppSettingsPanel'
 import { AppHealthPanel } from '../components/AppHealthPanel'
 import { DashboardVersionsPanel, useDashboardVersions } from '../components/DashboardVersionsPanel'
 import { TOUR_ANCHOR } from '../onboarding/anchors'
+import { useTourAutoStart } from '../onboarding/useTourAutoStart'
 import { ConnectorSelector } from '../components/ConnectorSelector'
 import { SqlEditor } from '../components/SqlEditor'
 import { VariableSelect } from '../components/VariableSelect'
@@ -489,6 +490,8 @@ export function DashboardEditorPage() {
     applyLayoutStop(layout, tabDrop)
   }, [applyLayoutStop, editingEnabled, tabs, widgets])
 
+  useTourAutoStart('dashboards', !isLoading)
+
   if (isLoading) {
     return (
       <AppShell>
@@ -698,6 +701,7 @@ export function DashboardEditorPage() {
           </button>
           <button
             type="button"
+            data-tour={TOUR_ANCHOR.dashboards.addWidget}
             style={{
               ...styles.addWidgetBtn,
               ...(isMobileLayout ? styles.addWidgetBtnMobile : {}),

@@ -3324,15 +3324,16 @@ git commit -m "feat: add the Connectors tour and sample card"
 import { TOUR_ANCHOR } from '../anchors'
 import type { TourDefinition } from '../types'
 
+// Editor-only: the scrim blocks page navigation, so a tour cannot span the
+// list and a dashboard. The Files tour covers creating one.
 export const dashboardsTour: TourDefinition = {
   id: 'dashboards',
   label: 'Dashboards',
   steps: [
-    { id: 'dashboards-1', anchor: TOUR_ANCHOR.dashboards.list, title: 'Dashboards publish what notebooks find', body: 'A dashboard is a page of widgets: charts, tables, metrics, text, or a custom panel.' },
-    { id: 'dashboards-2', anchor: TOUR_ANCHOR.dashboards.create, title: 'Start a draft', body: 'Create one, then add widgets from a notebook cell or a query of its own.' },
-    { id: 'dashboards-3', anchor: TOUR_ANCHOR.dashboards.widgets, title: 'The widget vocabulary', body: 'Chart, table, metric, text, HTML panel, custom component. Each one reads a query — none of them stores a screenshot.' },
-    { id: 'dashboards-4', anchor: TOUR_ANCHOR.dashboards.variables, title: 'One filter, every widget', body: 'Variables interpolate server-side, so a filter means the same number everywhere.' },
-    { id: 'dashboards-5', anchor: TOUR_ANCHOR.dashboards.publish, title: 'Draft, then publish', body: 'Publish freezes a version. Viewers see the latest published one; you keep editing the draft. Restore any version.' },
+    { id: 'dashboards-widgets', anchor: TOUR_ANCHOR.dashboards.widgets, title: 'Dashboards publish what notebooks find', body: 'A dashboard is a page of widgets: charts, tables, metrics, text, or a custom panel.' },
+    { id: 'dashboards-add', anchor: TOUR_ANCHOR.dashboards.addWidget, title: 'Add a widget', body: 'Chart, table, metric, text, HTML panel, custom component. Each one reads a query — none of them stores a screenshot.' },
+    { id: 'dashboards-variables', anchor: TOUR_ANCHOR.dashboards.variables, title: 'One filter, every widget', body: 'Variables interpolate server-side, so a filter means the same number everywhere.' },
+    { id: 'dashboards-publish', anchor: TOUR_ANCHOR.dashboards.publish, title: 'Draft, then publish', body: 'Publish freezes a version. Viewers see the latest published one; you keep editing the draft. Restore any version.' },
   ],
 }
 ```
@@ -3341,9 +3342,9 @@ Add to `TOURS`.
 
 - [ ] **Step 2: Add anchors**
 
-- `DashboardsPage.tsx`: list header (`dashboards.list`), New Dashboard button (`dashboards.create`).
-- `DashboardEditorPage.tsx`: the widget grid area (`dashboard.widgets`), the Variables button at line ~628 (`dashboard.variables`), the Publish button at line ~679 (`dashboard.publish`).
-- Start the tour on the dashboards list only: `useTourAutoStart('dashboards', !isLoading)`. Do not start it in the editor (steps 3–5 anchor there but the list is the entry context; the tour continues while the user navigates only if the editor route keeps the provider mounted — it does, and anchors resolve there).
+- `anchors.ts`: add `addWidget: 'dashboard.addWidget'` under `dashboards`.
+- `DashboardEditorPage.tsx`: the widget grid area (`dashboard.widgets`), the Add Widget button (`dashboard.addWidget`), the Variables button (`dashboard.variables`), the Publish button (`dashboard.publish`).
+- Start the tour in the editor: `useTourAutoStart('dashboards', !isLoading)`. Do not start it on the list.
 
 - [ ] **Step 3: Verify and commit**
 

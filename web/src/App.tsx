@@ -53,17 +53,16 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     sessionStorage.setItem('aether_redirect_after_login', location.pathname + location.search)
     return <Navigate to="/login" replace />
   }
-  // The tour provider lives above the page component, not inside AppShell:
-  // pages call `useTourAutoStart` in their own render, which runs above the
-  // shell they return, so a provider mounted by the shell would never reach
-  // them. Unauthenticated and public routes stay outside it, so they create no
-  // tour state and make no onboarding request.
-  return <TourProvider>{children}</TourProvider>
+  return <>{children}</>
 }
 
 function AppRoutes() {
-  return (
-    <Suspense fallback={<LoadingPage />}>
+  // One provider for the whole authenticated tree. It must sit above the
+  // routes: pages call `useTourAutoStart` in their own render, and a tour has
+  // to survive navigation (Dashboards teaches the list, then the editor). A
+  // per-route provider would remount on every navigation and drop the tour.
+  const { isAuthenticated } = useAuth()
+  const routes = (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/oauth/authorize" element={<OAuthConsentPage />} />
@@ -175,6 +174,10 @@ function AppRoutes() {
       <Route path="/notebooks/:id/present" element={<PresentationPage />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+  )
+  return (
+    <Suspense fallback={<LoadingPage />}>
+      {isAuthenticated ? <TourProvider>{routes}</TourProvider> : routes}
     </Suspense>
   )
 }
