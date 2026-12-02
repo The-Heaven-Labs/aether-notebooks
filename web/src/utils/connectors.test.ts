@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'vitest'
-import { connectorOptionLabel, executableConnectorOptions, isBlockedProvisioner, isHiddenSelection } from './connectors'
+import { connectorOptionLabel, demoConnectorOptions, executableConnectorOptions, isBlockedProvisioner, isHiddenSelection } from './connectors'
 
 interface TestConnector {
   id: string
@@ -132,5 +132,62 @@ describe('isHiddenSelection', () => {
     // The caller must gate this with a known catalog: an empty list alone
     // cannot distinguish "hidden" from "not loaded".
     expect(isHiddenSelection('svc', [])).toBe(true)
+  })
+})
+
+describe('demo connector visibility', () => {
+  const real = { id: 'r1', name: 'Warehouse', type: 'clickhouse' }
+  const demo = { id: 'd1', name: 'Sample data', type: 'demo', is_demo: true }
+
+  it('hides the demo connector when real connectors exist', () => {
+    expect(demoConnectorOptions([real, demo]).map(c => c.id)).toEqual(['r1'])
+  })
+
+  it('falls back to the demo connector when nothing else exists', () => {
+    expect(demoConnectorOptions([demo]).map(c => c.id)).toEqual(['d1'])
+  })
+
+  it('always keeps a demo connector that is the current value', () => {
+    expect(demoConnectorOptions([real, demo], 'd1').map(c => c.id)).toEqual(['r1', 'd1'])
+  })
+
+  it('matches the reserved type when the flag is absent', () => {
+    expect(demoConnectorOptions([real, { id: 'd2', name: 'Sample', type: 'demo' }]).map(c => c.id)).toEqual(['r1'])
+  })
+
+  it('keeps ordinary connectors untouched', () => {
+    expect(demoConnectorOptions([real]).map(c => c.id)).toEqual(['r1'])
+  })
+
+  it('does not count a blocked provisioner as a real connector', () => {
+    const blocked = { id: 'p1', name: 'Provisioner', type: 'clickhouse', is_provisioner: true, can_use: false }
+    expect(demoConnectorOptions([blocked, demo]).map(c => c.id)).toEqual(['p1', 'd1'])
+  })
+
+  it('falls back to a blocked provisioner when it is the only connector', () => {
+    const blocked = { id: 'p1', name: 'Provisioner', type: 'clickhouse', is_provisioner: true, can_use: false }
+    expect(demoConnectorOptions([blocked]).map(c => c.id)).toEqual(['p1'])
+  })
+
+  it('does not duplicate a blocked provisioner that is the current value', () => {
+    const blocked = { id: 'p1', name: 'Provisioner', type: 'clickhouse', is_provisioner: true, can_use: false }
+    expect(demoConnectorOptions([blocked], 'p1').map(c => c.id)).toEqual(['p1'])
+  })
+
+  it('hides a reserved-type connector even with an explicit is_demo false', () => {
+    const typedDemo = { id: 'd3', name: 'Sample', type: 'demo', is_demo: false }
+    expect(demoConnectorOptions([real, typedDemo]).map(c => c.id)).toEqual(['r1'])
+  })
+
+  it('hides a non-demo type carrying the is_demo flag', () => {
+    const flagged = { id: 'd4', name: 'Sample', type: 'clickhouse', is_demo: true }
+    expect(demoConnectorOptions([real, flagged]).map(c => c.id)).toEqual(['r1'])
+  })
+
+  it('does not mutate the input array', () => {
+    const input = [real, demo]
+    const snapshot = input.map(c => ({ ...c }))
+    demoConnectorOptions(input, 'd1')
+    expect(input).toEqual(snapshot)
   })
 })

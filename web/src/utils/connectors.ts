@@ -57,3 +57,35 @@ export function isHiddenSelection(
 ): boolean {
   return value != null && value !== '' && !options.some(o => o.id === value)
 }
+
+/** Connector fields the demo-visibility rule reads. */
+export interface DemoAwareConnector {
+  id: string
+  type: string
+  is_demo?: boolean
+  is_provisioner?: boolean
+  can_use?: boolean
+}
+
+/**
+ * Hides the built-in sample connector from execution pickers unless it is the
+ * resource's current value or the org has no real connector to offer. The tour
+ * layer bypasses pickers entirely (the starter notebook stores the id), so
+ * this rule never makes the sample dataset unreachable.
+ *
+ * A blocked provisioner is not a usable "real" connector: execution pickers
+ * remove it ({@link executableConnectorOptions}), so counting it here would
+ * hide the demo and leave the picker empty.
+ */
+export function demoConnectorOptions<T extends DemoAwareConnector>(
+  connectors: T[],
+  currentValue?: string | null,
+): T[] {
+  const isDemo = (c: DemoAwareConnector) => c.is_demo === true || c.type === 'demo'
+  const real = connectors.filter(c => !isDemo(c) && !isBlockedProvisioner(c))
+  if (real.length > 0) {
+    const current = connectors.find(c => c.id === currentValue && isDemo(c))
+    return current ? [...real, current] : real
+  }
+  return [...connectors]
+}
