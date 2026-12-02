@@ -23,7 +23,9 @@ import { ConfirmDialog } from '../components/ConfirmDialog'
 import { resolveInitialHomeFolder } from '../utils/homeFolder'
 import { formatFolderPath } from '../utils/folderPath'
 import { StartHereCard } from '../onboarding/StartHereCard'
+import { TOUR_ANCHOR } from '../onboarding/anchors'
 import { useTours } from '../onboarding/TourProvider'
+import { useTourAutoStart } from '../onboarding/useTourAutoStart'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -497,6 +499,15 @@ function sectionCounter(loaded: number, total: number | null): string | null {
   return loaded.toLocaleString('en-US')
 }
 
+/** sessionStorage throws in some private-mode browsers; treat it as absent. */
+function readHomeFolderID(): string | null {
+  try {
+    return sessionStorage.getItem('aether_home_folder_id')
+  } catch {
+    return null
+  }
+}
+
 // ─── HomePage ────────────────────────────────────────────────────────────────
 
 export function HomePage() {
@@ -840,9 +851,19 @@ export function HomePage() {
   // The first-run fallback for a user who left the tour early: the starter
   // notebook already lives in the home folder, so the card belongs above the
   // listing rather than inside the empty state it would never reach.
-  const { doc, status } = useTours()
+  const { doc, status, ready } = useTours()
+  // Only at the root or the user's own home folder: the card points at the
+  // starter notebook, which does not exist anywhere else.
+  const atHomeOrRoot = !folderID || folderID === readHomeFolderID()
   const showStartHere =
-    !!doc && !doc.legacy && !doc.checklist_dismissed && status('notebook') !== 'completed'
+    !!doc && !doc.legacy && !doc.checklist_dismissed && status('notebook') !== 'completed' && atHomeOrRoot
+
+  // The notebook tour goes first: a brand-new user meets the sample notebook
+  // before being shown around the listing they will come back to later.
+  useTourAutoStart(
+    'files',
+    ready && !isLoading && !!data && status('notebook') !== 'unseen',
+  )
 
   // The chip toggles the view in place: every other param (notably `folder`)
   // rides along, so leaving the view lands back where the user was.
@@ -1248,7 +1269,7 @@ export function HomePage() {
 
             {/* Toolbar — content actions first (Notebook is the primary one),
                 folder creation last. */}
-            <div style={s.toolbar}>
+            <div style={s.toolbar} data-tour={TOUR_ANCHOR.files.toolbar}>
               {folderID && (
                 <>
                   <button style={s.newBtn} onClick={() => { setCreating('notebook'); setNewName('') }}>
@@ -1345,11 +1366,11 @@ export function HomePage() {
                 <div style={s.sectionLabel}>Folders</div>
                 {searchFolders.length > 0 ? (
                 <div style={s.folderGrid}>
-                  {searchFolders.map((f) => (
+                  {searchFolders.map((f, i) => (
                     <div key={f.id} style={{
                       ...s.folderCard,
                       ...(isSelected('folder', f.id) ? { borderColor: 'var(--accent)', background: 'var(--accent-light)' } : {}),
-                    }} className="card-hover file-list-item">
+                    }} className="card-hover file-list-item" data-tour={i === 0 ? TOUR_ANCHOR.files.row : undefined}>
                       <div className={`file-checkbox${isSelected('folder', f.id) ? ' checked' : ''}`} style={s.hoverCheckbox}>
                         <input
                           type="checkbox"
@@ -1420,11 +1441,11 @@ export function HomePage() {
                 </div>
                 {searchNotebooks.length > 0 ? (
                 <div style={s.list}>
-                  {searchNotebooks.map((nb) => (
+                  {searchNotebooks.map((nb, i) => (
                     <div key={nb.id} style={{
                       ...s.item,
                       ...(isSelected('notebook', nb.id) ? { borderColor: 'var(--accent)', background: 'var(--accent-light)' } : {}),
-                    }} className="file-list-item favorite-host">
+                    }} className="file-list-item favorite-host" data-tour={i === 0 ? TOUR_ANCHOR.files.row : undefined}>
                       <div className={`file-checkbox${isSelected('notebook', nb.id) ? ' checked' : ''}`} style={s.hoverCheckbox}>
                         <input
                           type="checkbox"
@@ -1506,11 +1527,11 @@ export function HomePage() {
                 </div>
                 {searchConnectors.length > 0 ? (
                 <div style={s.list}>
-                  {searchConnectors.map((c) => (
+                  {searchConnectors.map((c, i) => (
                     <div key={c.id} style={{
                       ...s.item,
                       ...(isSelected('connector', c.id) ? { borderColor: 'var(--accent)', background: 'var(--accent-light)' } : {}),
-                    }} className="file-list-item favorite-host">
+                    }} className="file-list-item favorite-host" data-tour={i === 0 ? TOUR_ANCHOR.files.row : undefined}>
                       <div className={`file-checkbox${isSelected('connector', c.id) ? ' checked' : ''}`} style={s.hoverCheckbox}>
                         <input
                           type="checkbox"
@@ -1585,11 +1606,11 @@ export function HomePage() {
                 </div>
                 {searchDashboards.length > 0 ? (
                 <div style={s.list}>
-                  {searchDashboards.map((d) => (
+                  {searchDashboards.map((d, i) => (
                     <div key={d.id} style={{
                       ...s.item,
                       ...(isSelected('dashboard', d.id) ? { borderColor: 'var(--accent)', background: 'var(--accent-light)' } : {}),
-                    }} className="file-list-item favorite-host">
+                    }} className="file-list-item favorite-host" data-tour={i === 0 ? TOUR_ANCHOR.files.row : undefined}>
                       <div className={`file-checkbox${isSelected('dashboard', d.id) ? ' checked' : ''}`} style={s.hoverCheckbox}>
                         <input
                           type="checkbox"

@@ -1,29 +1,14 @@
 import type { TourDefinition } from '../types'
+import { filesTour } from './files'
 import { notebookTour } from './notebook'
 
 /**
  * Temporary registry so the tour state machine has tours to exercise.
- * Task 14 replaces the files tour with the real, anchored one; Task 15
- * replaces the connectors tour.
+ * Task 15 replaces the connectors tour with the real, anchored one.
  */
 export const TOURS: TourDefinition[] = [
   notebookTour,
-  {
-    id: 'files',
-    label: 'Files & folders',
-    steps: [
-      {
-        id: 'files-1',
-        title: 'Everything starts here',
-        body: 'Files holds notebooks, dashboards, and folders.',
-      },
-      {
-        id: 'files-2',
-        title: 'Create from here',
-        body: 'New notebook, new dashboard, new folder.',
-      },
-    ],
-  },
+  filesTour,
   {
     id: 'connectors',
     label: 'Connectors',

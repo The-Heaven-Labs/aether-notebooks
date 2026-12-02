@@ -539,8 +539,10 @@ describe('TourProvider', () => {
     store.delay = 100
 
     act(() => {
-      result.current.start('files')
-      result.current.next()
+      // Jump to the last step in one call rather than stepping through the
+      // whole tour: the ordering claim only needs two staggered writes (the
+      // "seen" write and the completion), whatever the tour's length is.
+      result.current.start('files', { at: steps - 1 })
       result.current.next() // last step: completes
       result.current.back() // no-op once completed
     })
