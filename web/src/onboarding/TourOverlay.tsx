@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -85,6 +86,12 @@ function sameMeasured(a: MeasuredAnchor | null, b: MeasuredAnchor | null): boole
   return a.actionable === b.actionable && sameRect(a.rect, b.rect)
 }
 
+/** One measurement pass over the current anchor. */
+function readMeasuredAnchor(anchor: string | undefined): MeasuredAnchor | null {
+  const hit = resolveAnchor(anchor)
+  return hit ? { rect: hit.rect, actionable: !isDisabled(hit.el) } : null
+}
+
 /**
  * The tour surface: a four-rectangle scrim around a real cutout (the anchored
  * control stays clickable), the instrument reticle, and the popover.
@@ -118,8 +125,43 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
   // The step whose event has already advanced the tour. Two identical events
   // in one tick (run clicked, run completed) must not skip a step.
   const advancedFor = useRef<string | null>(null)
+  // The live step anchor, for callbacks that outlive one render (resize,
+  // scroll, ResizeObserver).
+  const anchorRef = useRef(anchor)
+  const frameRef = useRef(0)
   const titleId = useId()
   const bodyId = useId()
+
+  useEffect(() => {
+    anchorRef.current = anchor
+  }, [anchor])
+
+  // Every measurement path shares one rAF slot. Reading the anchor from the
+  // ref keeps a queued frame pointed at the current step; the viewport is
+  // refreshed here too so one frame covers both.
+  const measureNow = useCallback(() => {
+    const width = window.innerWidth
+    const height = window.innerHeight
+    setViewport(prev =>
+      prev.width === width && prev.height === height ? prev : { width, height },
+    )
+    const next = readMeasuredAnchor(anchorRef.current)
+    if (sameMeasured(measuredRef.current, next)) return
+    measuredRef.current = next
+    setMeasured(next)
+  }, [])
+
+  const scheduleMeasure = useCallback(() => {
+    if (frameRef.current) return
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = 0
+      measureNow()
+    })
+  }, [measureNow])
+
+  useEffect(() => () => {
+    if (frameRef.current) cancelAnimationFrame(frameRef.current)
+  }, [])
 
   // Popover entrance: opacity + a 4px lift, never a position animation.
   useEffect(() => {
@@ -148,10 +190,7 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
       }
     }
     const measure = () => {
-      const hit = resolveAnchor(anchor)
-      const next: MeasuredAnchor | null = hit
-        ? { rect: hit.rect, actionable: !isDisabled(hit.el) }
-        : null
+      const next = readMeasuredAnchor(anchor)
       if (sameMeasured(measuredRef.current, next)) return
       measuredRef.current = next
       setMeasured(next)
@@ -162,39 +201,28 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
   }, [index, anchor, isMobile])
 
   // Re-measure on viewport changes, at most once per frame. Deliberately does
-  // not scroll: only the step change may move the page under the user. The
-  // viewport state also re-centers anchorless cards; scroll only matters when
-  // there is an anchor to track.
+  // not scroll: only the step change may move the page under the user.
   useEffect(() => {
-    let frame = 0
-    const measure = () => {
-      frame = 0
-      const width = window.innerWidth
-      const height = window.innerHeight
-      setViewport(prev =>
-        prev.width === width && prev.height === height ? prev : { width, height },
-      )
-      if (!anchor) return
-      const hit = resolveAnchor(anchor)
-      const next: MeasuredAnchor | null = hit
-        ? { rect: hit.rect, actionable: !isDisabled(hit.el) }
-        : null
-      if (sameMeasured(measuredRef.current, next)) return
-      measuredRef.current = next
-      setMeasured(next)
-    }
-    const schedule = () => {
-      if (frame) return
-      frame = requestAnimationFrame(measure)
-    }
-    window.addEventListener('resize', schedule)
-    if (anchor) window.addEventListener('scroll', schedule, true)
+    const onViewportChange = () => scheduleMeasure()
+    window.addEventListener('resize', onViewportChange)
+    if (anchor) window.addEventListener('scroll', onViewportChange, true)
     return () => {
-      if (frame) cancelAnimationFrame(frame)
-      window.removeEventListener('resize', schedule)
-      window.removeEventListener('scroll', schedule, true)
+      window.removeEventListener('resize', onViewportChange)
+      window.removeEventListener('scroll', onViewportChange, true)
     }
-  }, [anchor])
+  }, [anchor, scheduleMeasure])
+
+  // Content can settle after mount without a resize or scroll (a markdown cell
+  // finishing layout, for example), so watch the anchor's own box. Re-resolving
+  // on each pass picks up a replaced element; a detached old node is harmless.
+  useEffect(() => {
+    if (!anchor || typeof ResizeObserver === 'undefined') return
+    const hit = resolveAnchor(anchor)
+    if (!hit) return
+    const observer = new ResizeObserver(() => scheduleMeasure())
+    observer.observe(hit.el)
+    return () => observer.disconnect()
+  }, [anchor, index, scheduleMeasure])
 
   // Placement needs the real popover height, which depends on the copy (and on
   // the viewport width once docked).

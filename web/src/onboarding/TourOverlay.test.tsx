@@ -351,4 +351,50 @@ describe('TourOverlay', () => {
       document.removeEventListener('mousedown', spy)
     }
   })
+
+  it('re-measures when the anchor box changes', async () => {
+    let height = 40
+    const el = document.createElement('div')
+    el.setAttribute('data-tour', 'sidebar.files')
+    el.getBoundingClientRect = () => ({
+      top: 100, left: 40, width: 200, height, right: 240, bottom: 100 + height,
+      x: 40, y: 100, toJSON: () => ({}),
+    })
+    document.body.appendChild(el)
+
+    const original = globalThis.ResizeObserver
+    class FakeResizeObserver {
+      static instances: FakeResizeObserver[] = []
+      observed: Element[] = []
+      private cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb
+        FakeResizeObserver.instances.push(this)
+      }
+      observe = (target: Element) => { this.observed.push(target) }
+      unobserve = () => {}
+      disconnect = () => {}
+      trigger = () => { this.cb([], this as unknown as ResizeObserver) }
+    }
+    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
+    try {
+      const { container } = render(<TourOverlay {...baseProps} />)
+      const cutout = await waitFor(() => {
+        const node = container.ownerDocument.querySelector<HTMLElement>('[data-tour-cutout]')
+        expect(node).not.toBeNull()
+        return node!
+      })
+      expect(cutout.style.height).toBe('52px')
+      expect(FakeResizeObserver.instances).toHaveLength(1)
+      expect(FakeResizeObserver.instances[0].observed).toContain(el)
+
+      height = 160
+      act(() => FakeResizeObserver.instances[0].trigger())
+
+      await waitFor(() => expect(cutout.style.height).toBe('172px'))
+    } finally {
+      globalThis.ResizeObserver = original
+      el.remove()
+    }
+  })
 })
