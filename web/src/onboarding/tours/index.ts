@@ -3,6 +3,7 @@ import { connectorsTour } from './connectors'
 import { dashboardsTour } from './dashboards'
 import { filesTour } from './files'
 import { notebookTour } from './notebook'
+import { sharingTour } from './sharing'
 
 /**
  * The tour catalog. Every tour anchors on controls that exist in the app, so
@@ -13,4 +14,5 @@ export const TOURS: TourDefinition[] = [
   filesTour,
   connectorsTour,
   dashboardsTour,
+  sharingTour,
 ]

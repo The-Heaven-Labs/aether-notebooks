@@ -17,6 +17,8 @@ import { groupLabel } from '../utils/groupLabel'
 import { chatLinkUrl } from '../utils/chatLink'
 import { looksLikeEmail, normalizeEmail } from '../utils/email'
 import { ConfirmModal } from './ConfirmModal'
+import { TOUR_ANCHOR } from '../onboarding/anchors'
+import { useTourAutoStart } from '../onboarding/useTourAutoStart'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -392,6 +394,7 @@ function SubjectPicker({ options, knownEmails, onPick, onCancel }: SubjectPicker
                 role="option"
                 aria-selected={idx === focusedIdx}
                 className={`access-picker-option${idx === focusedIdx ? ' is-focused' : ''}`}
+                data-tour={option.kind === 'pending_user' ? TOUR_ANCHOR.sharing.pending : undefined}
                 onMouseEnter={() => setFocusedIdx(idx)}
                 onMouseDown={(e) => { e.preventDefault(); onPick(option) }}
               >
@@ -424,6 +427,10 @@ export function PermissionsPanel({
   const actions = ACTION_LABELS[resourceType]
   const titleId = useId()
   const dialogRef = useRef<HTMLDivElement>(null)
+
+  // The Sharing tour is entered by opening any resource's panel. The provider
+  // owns the unseen/active/pending checks; this is a no-op outside it.
+  useTourAutoStart('sharing', true)
 
   // Draft state for unsaved ACL changes
   const [draft, setDraft] = useState<AclEntry[] | null>(null)
@@ -744,6 +751,7 @@ export function PermissionsPanel({
         <div
           ref={dialogRef}
           role="dialog"
+          data-tour={TOUR_ANCHOR.sharing.panel}
           aria-modal="true"
           aria-labelledby={titleId}
           tabIndex={-1}
@@ -870,7 +878,7 @@ export function PermissionsPanel({
               <>
                 {/* Add access composer */}
                 {canEdit && (
-                  <div style={styles.composer} role="group" aria-label="Add access">
+                  <div style={styles.composer} role="group" aria-label="Add access" data-tour={TOUR_ANCHOR.sharing.subjects}>
                     {composerPhase === 'idle' && (
                       <button
                         type="button"
@@ -957,7 +965,7 @@ export function PermissionsPanel({
                     visibleEntries.map((entry, idx) => {
                       const name = subjectName(entry)
                       return (
-                        <div key={entry.id || `direct-${idx}`} className="access-row" style={styles.entryRow}>
+                        <div key={entry.id || `direct-${idx}`} className="access-row" style={styles.entryRow} data-tour={idx === 0 ? TOUR_ANCHOR.sharing.actions : undefined}>
                           <Avatar name={name} type={entry.subject_type} />
                           <div style={styles.entryIdentity}>
                             <span style={styles.entryName} title={name}>{name}</span>
