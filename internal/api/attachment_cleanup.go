@@ -52,6 +52,7 @@ func (s *Server) CleanupOrphanAttachments(ctx context.Context) error {
 }
 
 func (s *Server) StartBackgroundJobs(ctx context.Context) {
+	go s.BackfillDemoConnectors(ctx)
 	go func() {
 		ticker := time.NewTicker(1 * time.Hour)
 		defer ticker.Stop()

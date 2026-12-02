@@ -54,7 +54,15 @@ func TestConnector_List(t *testing.T) {
 
 			var connectors []map[string]any
 			json.Unmarshal([]byte(body), &connectors)
-			count := len(connectors)
+			// The built-in sample connector is granted to Everyone by design;
+			// the Connectors page hides it, the ACL listing still returns it.
+			count := 0
+			for _, c := range connectors {
+				if c["type"] == "demo" {
+					continue
+				}
+				count++
+			}
 			t.Logf("%s: %d connectors visible", tt.userKey, count)
 			require.GreaterOrEqual(t, count, tt.wantMin)
 			require.LessOrEqual(t, count, tt.wantMax)

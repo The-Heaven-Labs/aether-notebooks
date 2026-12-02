@@ -122,6 +122,11 @@ func (s *Server) handleOrgCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if _, err := s.ensureDemoConnector(ctx, tx, orgID); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to seed sample data")
+		return
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to commit")
 		return

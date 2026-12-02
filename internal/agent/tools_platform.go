@@ -207,8 +207,8 @@ func makeListConnectorsHandler(db *pgxpool.Pool) ToolHandler {
 			return nil, fmt.Errorf("invalid args: %w", err)
 		}
 
-		query := `SELECT id, name, type, COALESCE(folder_id::text, ''), created_at
-			FROM connectors WHERE org_id = $1`
+		query := `SELECT id, name, type, COALESCE(folder_id::text, ''), created_at, is_demo
+			FROM connectors WHERE org_id = $1 AND deleted_at IS NULL`
 		params := []any{ctx.OrgID}
 		argIdx := 2
 
@@ -229,12 +229,14 @@ func makeListConnectorsHandler(db *pgxpool.Pool) ToolHandler {
 		for rows.Next() {
 			var id, name, ctype, folderID string
 			var created time.Time
-			if err := rows.Scan(&id, &name, &ctype, &folderID, &created); err != nil {
+			var isDemo bool
+			if err := rows.Scan(&id, &name, &ctype, &folderID, &created, &isDemo); err != nil {
 				return nil, fmt.Errorf("scan connector: %w", err)
 			}
 			connectors = append(connectors, map[string]any{
 				"id": id, "name": name, "type": ctype,
 				"folder_id": folderID, "created_at": created.Format(time.RFC3339),
+				"is_demo": isDemo,
 			})
 		}
 		if err := rows.Err(); err != nil {

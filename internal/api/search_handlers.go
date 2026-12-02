@@ -47,7 +47,7 @@ var searchTitleSQL = map[string]string{
 		WHERE org_id = $1 AND deleted_at IS NULL AND name ILIKE $2
 		ORDER BY updated_at DESC, id::text LIMIT $3`,
 	"connector": `SELECT id::text, name, updated_at FROM connectors
-		WHERE org_id = $1 AND deleted_at IS NULL AND name ILIKE $2
+		WHERE org_id = $1 AND deleted_at IS NULL AND is_demo = false AND name ILIKE $2
 		ORDER BY updated_at DESC, id::text LIMIT $3`,
 	"agent": `SELECT id::text, name, updated_at FROM agents
 		WHERE org_id = $1 AND (name ILIKE $2 OR COALESCE(description, '') ILIKE $2)

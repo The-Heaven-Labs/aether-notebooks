@@ -704,7 +704,7 @@ func TestFullOIDCCallbackWithGroupSync(t *testing.T) {
 	err = s.DB().Pool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM group_members gm
 		 JOIN groups g ON g.id = gm.group_id
-		 WHERE gm.user_id=$1`,
+		 WHERE gm.user_id=$1 AND g.name <> 'Everyone'`,
 		userID,
 	).Scan(&count)
 	require.NoError(t, err)
@@ -713,7 +713,7 @@ func TestFullOIDCCallbackWithGroupSync(t *testing.T) {
 	rows, err := s.DB().Pool.Query(ctx,
 		`SELECT g.name FROM group_members gm
 		 JOIN groups g ON g.id = gm.group_id
-		 WHERE gm.user_id=$1 ORDER BY g.name`,
+		 WHERE gm.user_id=$1 AND g.name <> 'Everyone' ORDER BY g.name`,
 		userID,
 	)
 	require.NoError(t, err)
@@ -777,7 +777,9 @@ func TestFullOIDCCallbackEmptyGroupsAuthoritative(t *testing.T) {
 
 	var count int
 	err = s.DB().Pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM group_members WHERE user_id=$1`, userID).Scan(&count)
+		`SELECT COUNT(*) FROM group_members gm
+		 JOIN groups g ON g.id = gm.group_id
+		 WHERE gm.user_id=$1 AND g.name <> 'Everyone'`, userID).Scan(&count)
 	require.NoError(t, err)
 	require.Equal(t, 1, count, "first login should sync one group")
 
@@ -786,7 +788,9 @@ func TestFullOIDCCallbackEmptyGroupsAuthoritative(t *testing.T) {
 	callback()
 
 	err = s.DB().Pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM group_members WHERE user_id=$1`, userID).Scan(&count)
+		`SELECT COUNT(*) FROM group_members gm
+		 JOIN groups g ON g.id = gm.group_id
+		 WHERE gm.user_id=$1 AND g.name <> 'Everyone'`, userID).Scan(&count)
 	require.NoError(t, err)
 	assert.Equal(t, 0, count, "empty groups should remove SSO-managed memberships")
 
@@ -852,7 +856,9 @@ func TestFullOIDCCallbackUserInfoFailureSkipsGroupSync(t *testing.T) {
 
 	var count int
 	err = s.DB().Pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM group_members WHERE user_id=$1`, userID).Scan(&count)
+		`SELECT COUNT(*) FROM group_members gm
+		 JOIN groups g ON g.id = gm.group_id
+		 WHERE gm.user_id=$1 AND g.name <> 'Everyone'`, userID).Scan(&count)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
 
@@ -861,7 +867,9 @@ func TestFullOIDCCallbackUserInfoFailureSkipsGroupSync(t *testing.T) {
 	callback()
 
 	err = s.DB().Pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM group_members WHERE user_id=$1`, userID).Scan(&count)
+		`SELECT COUNT(*) FROM group_members gm
+		 JOIN groups g ON g.id = gm.group_id
+		 WHERE gm.user_id=$1 AND g.name <> 'Everyone'`, userID).Scan(&count)
 	require.NoError(t, err)
 	assert.Equal(t, 1, count, "UserInfo failure must not wipe memberships")
 
