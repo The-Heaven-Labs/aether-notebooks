@@ -1,23 +1,14 @@
 import type { TourDefinition } from '../types'
+import { connectorsTour } from './connectors'
 import { filesTour } from './files'
 import { notebookTour } from './notebook'
 
 /**
- * Temporary registry so the tour state machine has tours to exercise.
- * Task 15 replaces the connectors tour with the real, anchored one.
+ * The tour catalog. Every tour anchors on controls that exist in the app, so
+ * the registry list is the single place Guides and auto-start read from.
  */
 export const TOURS: TourDefinition[] = [
   notebookTour,
   filesTour,
-  {
-    id: 'connectors',
-    label: 'Connectors',
-    steps: [
-      {
-        id: 'connectors-1',
-        title: 'Connect your data',
-        body: 'Connectors hold the credentials queries run against.',
-      },
-    ],
-  },
+  connectorsTour,
 ]

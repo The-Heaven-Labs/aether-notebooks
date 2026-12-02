@@ -2,12 +2,13 @@ import { useId } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { ConnectorUnavailableHint } from './ConnectorUnavailableHint'
-import { executableConnectorOptions, connectorOptionLabel, isHiddenSelection } from '../utils/connectors'
+import { demoConnectorOptions, executableConnectorOptions, connectorOptionLabel, isHiddenSelection } from '../utils/connectors'
 
 interface ConnectorItem {
   id: string
   name: string
   type: string
+  is_demo?: boolean
   can_use?: boolean
   is_provisioner?: boolean
 }
@@ -39,7 +40,11 @@ export function ConnectorSelector({
     queryFn: () => api.get<ConnectorItem[]>('/api/v1/connectors'),
   })
   const visible = types ? connectors.filter(c => types.includes(c.type)) : connectors
-  const options = executableConnectorOptions(visible)
+  // Two picker rules compose: the demo is hidden unless it is the current
+  // value (or the only fallback for a brand-new org), and a blocked
+  // provisioner never appears. Order matters — the demo rule counts real,
+  // executable connectors, so the provisioner filter runs after it.
+  const options = executableConnectorOptions(demoConnectorOptions(visible, value))
   // A stored reference to a hidden connector must not blank or mismatch the
   // select: fall back to the placeholder (the reference itself stays on the
   // resource until the user picks another connector). The hint explains it.

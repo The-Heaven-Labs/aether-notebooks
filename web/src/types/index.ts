@@ -160,6 +160,8 @@ export interface Connector {
   id: string
   name: string
   type: string
+  /** The built-in sample dataset: never a managed connector in the UI. */
+  is_demo?: boolean
   is_default?: boolean
   folder_id?: string
   warehouse_id?: string | null
