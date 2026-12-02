@@ -2391,7 +2391,7 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
           <span style={{ flex: 1 }} />
           {index > 0 && <button type="button" onClick={onBack} style={secondaryBtn}>Back</button>}
           <button type="button" onClick={primary} style={primaryBtn}>
-            {step.primaryLabel ?? (isLast ? 'Done' : 'Next')}
+            {step.primaryLabel ?? (waiting ? 'Skip for now' : isLast ? 'Done' : 'Next')}
           </button>
         </div>
       </div>
@@ -3417,83 +3417,15 @@ git commit -m "feat: add the Sharing tour"
 
 **Files:**
 - Create: `web/src/onboarding/tours/agents.ts`
-- Create: `web/src/onboarding/agentCapabilities.ts`
-- Create: `web/src/onboarding/agentCapabilities.test.ts`
 - Modify: `web/src/onboarding/tours/index.ts`
 - Modify: `web/src/components/AgentPanel.tsx`
 - Modify: `web/src/components/SlashCommandPicker.tsx`
 
-- [ ] **Step 1: Write the failing capability test**
+> **Deferred (not implemented):** the per-agent capability summary for step 3. Deriving nouns from
+> the selected agent's `tool_ids` needs a step-extra channel from the panel into the overlay;
+> until that exists step 3 ships truthful static copy and never states a tool count.
 
-```ts
-import { describe, expect, it } from 'vitest'
-import { summarizeAgentCapabilities } from './agentCapabilities'
-
-describe('summarizeAgentCapabilities', () => {
-  it('groups tool ids into the tour vocabulary', () => {
-    const out = summarizeAgentCapabilities({
-      tool_ids: [
-        'notebook_create_cell', 'notebook_run_cell', 'execute_sql', 'create_chart',
-        'create_dashboard', 'create_dashboard_widget', 'publish_dashboard',
-        'share_dashboard', 'read_permissions', 'create_schedule', 'search_resources',
-      ],
-      totalBuiltins: 55,
-    })
-    expect(out.groups.map(g => g.label)).toEqual(['Cells', 'Queries', 'Charts', 'Dashboards', 'Team', 'Search'])
-    expect(out.count).toBe(11)
-    expect(out.muted).toBe('This agent has 11 of the platform’s 55 tools.')
-  })
-
-  it('says so when the agent has no tools', () => {
-    const out = summarizeAgentCapabilities({ tool_ids: [], totalBuiltins: 55 })
-    expect(out.groups).toEqual([])
-    expect(out.muted).toBe('This agent has no tools enabled yet.')
-  })
-})
-```
-
-- [ ] **Step 2: Run to confirm failure**
-
-Run: `cd web && npm run test:run -- src/onboarding/agentCapabilities.test.ts`
-Expected: FAIL.
-
-- [ ] **Step 3: Implement**
-
-```ts
-export interface CapabilityInput {
-  tool_ids?: string[]
-  totalBuiltins: number
-}
-
-export interface CapabilitySummary {
-  groups: Array<{ label: string; tools: string[] }>
-  count: number
-  muted: string
-}
-
-const GROUPS: Array<{ label: string; match: (name: string) => boolean }> = [
-  { label: 'Cells', match: n => n.startsWith('notebook_') },
-  { label: 'Queries', match: n => n === 'execute_sql' },
-  { label: 'Charts', match: n => n.startsWith('create_chart') || n.startsWith('update_chart') },
-  { label: 'Dashboards', match: n => n.includes('dashboard') },
-  { label: 'Team', match: n => n.includes('permission') || n.includes('schedule') || n === 'share_dashboard' },
-  { label: 'Search', match: n => n === 'search_resources' },
-  { label: 'Files', match: n => n.startsWith('import_') || n.startsWith('export_') || n.startsWith('folder') },
-]
-
-export function summarizeAgentCapabilities({ tool_ids = [], totalBuiltins }: CapabilityInput): CapabilitySummary {
-  const tools = tool_ids ?? []
-  const groups = GROUPS
-    .map(g => ({ label: g.label, tools: tools.filter(g.match) }))
-    .filter(g => g.tools.length > 0)
-  const muted = tools.length === 0
-    ? 'This agent has no tools enabled yet.'
-    : `This agent has ${tools.length} of the platform’s ${totalBuiltins} tools.`
-  return { groups, count: tools.length, muted }
-}
-```
-
-- [ ] **Step 4: Author the tour**
+- [ ] **Step 1: Author the tour**
 
 ```ts
 import { TOUR_ANCHOR } from '../anchors'
@@ -3506,7 +3438,7 @@ export const agentsTour: TourDefinition = {
   steps: [
     { id: 'agents-1', anchor: TOUR_ANCHOR.agents.selector, title: "Your org's agent", body: 'Each agent carries its own model, instructions, skills, and tools. Pick one to open a session.', advanceOn: 'session.created' },
     { id: 'agents-2', anchor: TOUR_ANCHOR.agents.composer, title: 'It works in your notebook', body: 'Ask in plain language. The agent sees the notebook you have open — reading cells, writing SQL, adding charts.' },
-    { id: 'agents-3', title: 'What this agent carries', body: 'Reads its configured tools. The list below comes from this agent, not a generic feature sheet.' },
+    { id: 'agents-3', title: 'What this agent carries', body: 'The tools depend on how your org configured this agent — cells, SQL, charts, dashboards, permissions, schedules, and search are the vocabulary. The exact set is on the Agents page.' },
     { id: 'agents-4', anchor: TOUR_ANCHOR.agents.composer, title: 'Skills are the playbook', body: 'Skills carry your team’s method — a prompt and rules attached to an agent. Type /skills to list them, /skill:<name> to run one.', advanceOn: 'slash.opened' },
     { id: 'agents-5', anchor: TOUR_ANCHOR.agents.controls, title: 'You stay in control', body: 'Changes to your notebook ask first — you see a diff before an edit lands. Auto-Approve skips it. The meter shows what the session costs.' },
     { id: 'agents-6', anchor: TOUR_ANCHOR.agents.sessionActions, title: 'Sessions are shareable', body: 'Resume any conversation, or share it read-only with teammates or anyone who can view the notebook.', primaryLabel: 'Done' },
@@ -3516,7 +3448,7 @@ export const agentsTour: TourDefinition = {
 
 Add to `TOURS`.
 
-- [ ] **Step 5: Add anchors, events, and the dynamic step 3**
+- [ ] **Step 2: Add anchors and events**
 
 In `AgentPanel.tsx`:
 - Agent selector `<select className="agent-select">`: add `data-tour={TOUR_ANCHOR.agents.selector}`.
@@ -3524,22 +3456,14 @@ In `AgentPanel.tsx`:
 - Info bar container (`styles.agentInfo`): add `data-tour={TOUR_ANCHOR.agents.controls}` — put it on the wrapper that contains Auto-Approve and `TokenUsageMeter`.
 - The share/history/copy button group: add `data-tour={TOUR_ANCHOR.agents.sessionActions}`.
 - After a session is created successfully, call `emitTourEvent('session.created')`.
-- Render the tour and the derived step 3 summary. The simplest correct wiring: `TourHost` renders the overlay, but step 3 needs agent-specific content. Pass context through a small store: add to `TourProvider` a `tourContext` map or lift `selectedAgent` into a context. Concretely, add an `AgentTourContext` in `AgentPanel.tsx` that `TourOverlay` reads via `useTours().stepExtra('agents-3')`. To keep this task bounded, implement step 3 as a plain body plus an appended summary line rendered by the overlay from a `tourStepExtras` context:
+- When the agents tour reaches step 5 (`index === 4`), clear the composer and close the slash
+  picker so the waiting state cannot outlive its step.
 
-```tsx
-// TourProvider: expose setStepExtra(stepId, node)
-const [extras, setExtras] = useState<Record<string, ReactNode>>({})
-const setStepExtra = useCallback((id: string, node: ReactNode) => setExtras(prev => ({ ...prev, [id]: node })), [])
-const stepExtra = useCallback((id: string) => extras[id], [extras])
-```
-
-Render `{stepExtra(step.id)}` under the body in `TourOverlay`. In `AgentPanel`, when the selected agent changes and the agents tour is active, set the extra for `agents-3` to the derived groups and muted line.
-
-- [ ] **Step 6: Slash picker event**
+- [ ] **Step 3: Slash picker event**
 
 In `SlashCommandPicker.tsx` or where `showSlashPicker` becomes true in `AgentPanel.tsx`, call `emitTourEvent('slash.opened')`.
 
-- [ ] **Step 7: Gate the trigger on configured agents**
+- [ ] **Step 4: Gate the trigger on configured agents**
 
 In `AgentPanel.tsx`, after `agents` settle:
 
@@ -3555,13 +3479,13 @@ const { data: agents } = useQuery({ queryKey: ['agents'], queryFn: () => api.get
 // in the row: tour.requiresAgents && agents?.length === 0 → disabled + 'Needs an agent'
 ```
 
-- [ ] **Step 8: Run the tests and commit**
+- [ ] **Step 5: Run the type check and commit**
 
-Run: `cd web && npm run test:run -- src/onboarding/agentCapabilities.test.ts && npx tsc --noEmit`
+Run: `cd web && npx tsc --noEmit`
 Expected: PASS.
 
 ```bash
-git add web/src/onboarding/tours/agents.ts web/src/onboarding/agentCapabilities.ts web/src/onboarding/agentCapabilities.test.ts web/src/onboarding/tours/index.ts web/src/onboarding/TourProvider.tsx web/src/onboarding/TourOverlay.tsx web/src/onboarding/GuidesMenu.tsx web/src/components/AgentPanel.tsx web/src/components/SlashCommandPicker.tsx
+git add web/src/onboarding/tours/agents.ts web/src/onboarding/tours/index.ts web/src/onboarding/TourProvider.tsx web/src/onboarding/TourOverlay.tsx web/src/onboarding/GuidesMenu.tsx web/src/components/AgentPanel.tsx web/src/components/SlashCommandPicker.tsx
 git commit -m "feat: add the Agents tour"
 ```
 

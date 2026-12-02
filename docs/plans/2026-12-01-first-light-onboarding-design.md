@@ -149,11 +149,15 @@ step change.
 `0 < step < len`, otherwise at 0. Replay from Guides always starts at 0 and does not reset
 `completed_at` unless it is re-completed.
 
-**Trigger rules.** Auto-start only when: (a) the tour's status is unseen, (b) the user is not
-`legacy`, (c) `aether:onboarding:disabled` is unset, (d) no other tour is active, (e) no modal or
-agent panel is capturing focus, (f) the readiness predicate passes. The first-run notebook
-redirect runs at most once per browser session (`sessionStorage['aether:firstLightRedirected']`)
-and only from `/`.
+**Trigger rules.** Auto-start only when: (a) the tour's status is unseen, or `seen` with
+`0 < step < len` (resume), (b) the user is not `legacy`, (c)
+`aether:onboarding:disabled` is unset, (d) no other tour is active, (e) no modal or agent panel is
+capturing focus, (f) the readiness predicate passes. The first-run notebook redirect runs at most
+once per browser session (`sessionStorage['aether:firstLightRedirected']`) and only from `/`.
+Guides replay does not start a context tour in place: it writes `sessionStorage['aether:tour:replay']`,
+navigates to the tour's page (or leaves the user to open its panel), and the destination starts it
+with `force` once ready. The notebook tour also auto-starts on any notebook entry once its cells
+load, not only through the redirect.
 
 **Readiness predicates.** Files/Connectors/Dashboards: list query settled. Notebook: notebook and
 cells loaded. Sharing: the permissions dialog is open. Agents: agent list non-empty and a session
@@ -181,15 +185,21 @@ Aether's tour rather than a generic spotlight. Scrim and brackets are `aria-hidd
 | Title | 17px / 600 / DM Sans, `-0.2px`, `var(--text-primary)` |
 | Body | 13px / 1.55 DM Sans, `var(--text-secondary)`; field and key names in mono |
 | Progress | 2px track, `var(--border-light)` trough, `var(--accent)` fill, 0.2s width |
-| Footer | `Skip tour` text button left (secondary ink); `Back` secondary + `Next` primary right; primary is the only amethyst fill |
-| Waiting | Label becomes `WAITING FOR RUN`; progress fill at 60% opacity; a quiet `or run it for me` text action appears — no spinner, no pulse |
+| Footer | `Skip tour` text button left (secondary ink); `Back` secondary + primary right; primary is the only amethyst fill |
+| Waiting | Label becomes `WAITING FOR RUN`; progress fill at 60% opacity; a quiet `or run it for me` text action appears — no spinner, no pulse. The primary reads `Skip for now` (still enabled): a waiting step is skippable, never a dead end |
 
 **Motion.** Cutout position/size and popover opacity + 4px translate, `0.15s ease`. Nothing else.
 `prefers-reduced-motion: reduce` removes the transition. No scale, bounce, or spring.
 
 **Responsive.** ≤768px: popover docks to the viewport bottom (full width, 4px top radius,
-`--shadow-lg`), the anchor scrolls to 30% viewport height, and the reticle stays. The close X
+`--shadow-lg`), the anchor scrolls to center through `scrollIntoView` (which walks its real
+scrollable ancestor, so nested cursors work), and the reticle stays. The close X
 stays reachable above the safe area.
+
+**Scrolling.** The scrim is paint-only (`pointer-events: none`): wheel and touch scroll the page
+under it normally. Outside pointer interaction is stopped by a document capture guard on
+`mousedown`/`click` (the popover and the cutout are exempt), so the page is readable and
+scrollable without becoming clickable.
 
 **Accessibility.** `role="dialog"` + `aria-labelledby` (title) + `aria-describedby` (body), not
 `aria-modal` (the page must stay usable); a polite live region announces `Step N of M: <title>`;
@@ -362,16 +372,17 @@ session (steps render as centered cards until one exists).
 |---|---|---|---|---|
 | 1 | `agent.selector` | Your org's agent | Each agent carries its own model, instructions, skills, and tools. Pick one to open a session. | `session.created` |
 | 2 | `agent.composer` | It works in your notebook | Ask in plain language. The agent sees the notebook you have open — reading cells, writing SQL, adding charts. | Next |
-| 3 | — (centered) | What this agent carries | Derived from `tool_ids`: `Cells · Queries · Charts · Dashboards · Team`, plus "This agent has N of the platform's 55 tools." | Next |
+| 3 | — (centered) | What this agent carries | The tools depend on how your org configured this agent — cells, SQL, charts, dashboards, permissions, schedules, and search are the vocabulary. The exact set is on the Agents page. | Next |
 | 4 | `agent.composer` | Skills are the playbook | Skills carry your team's method — a prompt and rules attached to an agent. Type `/skills` to list them, `/skill:<name>` to run one. Listed by name when attached. | `slash.opened` |
 | 5 | `agent.controls` | You stay in control | Changes to your notebook ask first — you see a diff before an edit lands. Auto-Approve skips it. The meter shows what the session costs. | Next |
 | 6 | `agent.sessionActions` | Sessions are shareable | Resume any conversation, or share it read-only with teammates or anyone who can view the notebook. | Complete |
 
-Step 3 derives capabilities from the selected agent's `tool_ids` through a small noun map
-(`notebook_*` → Cells, `execute_sql`/`create_chart` → Queries/Charts, `*_dashboard*`/`publish_dashboard`
-→ Dashboards, `*_permissions`/`share_dashboard`/`create_schedule` → Team, `search_resources` →
-Search, `import_*`/`export_*` → Files). A restricted agent shows fewer nouns and the muted count.
-An agent with no tools shows "This agent has no tools enabled yet" and points at Agents settings.
+Step 3 is **truthful static copy**: the tour does not read the selected agent's `tool_ids` yet, so it
+never claims a tool count. Deriving per-agent nouns and counts through a noun map (`notebook_*` →
+Cells, `execute_sql`/`create_chart` → Queries/Charts, `*_dashboard*` → Dashboards,
+`*_permissions`/`create_schedule` → Team, `search_resources` → Search, `import_*`/`export_*` →
+Files) is **deferred, not implemented** — it needs a step-extra channel from the panel into the
+overlay. The Agents page remains the source of truth for the exact set.
 
 ### 7. Data model and API
 
