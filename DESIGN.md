@@ -145,6 +145,7 @@ Rules:
 - The Instrument Label Rule. Micro-labels are engraved, not spoken: 10–11px, uppercase, letter-spaced mono.
 - The Flat-By-Default Rule. Surfaces are flat at rest.
 - The Three-Radius Rule. Surfaces, buttons, and fields 4px; sidebar rows 6px; floating layers 8px.
+- The Calibration Rule. Onboarding dims the page around a 4px cutout with corner brackets; one 340px popover, 0.15s, never a spotlight on an invisible control.
 - (+1 more)
 Elevation:
 - Floating mid: 0 2px 16px rgba(0,0,0,0.10)
@@ -164,5 +165,6 @@ Map: web/src/charts/palettes.ts
 Map: web/public/favicon.svg
 Map: web/src/utils/chapterFilters.ts
 Map: web/src/app-builder/fieldHelp.ts
+Map: web/src/onboarding/TourOverlay.tsx
 Map: internal/agent/guide/guide.md
 Full: .impeccable/design-full.md (read a section when you need its detail)

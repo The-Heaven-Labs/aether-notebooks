@@ -1,7 +1,7 @@
 # First Light — Onboarding Design
 
 **Date:** 2026-12-01
-**Status:** 📐 Proposed
+**Status:** ✅ Accepted (implemented 2026-12-02)
 **Related:** `DESIGN.md` (The Observatory; Empty States; Navigation; Builder Guidance voice),
 `PRODUCT.md`, `FRONTEND.md`, `internal/agent/tools_seed.go` (builtin tool catalog),
 `docs/plans/2026-10-14-search-and-favorites-design.md` (ACL/list patterns)

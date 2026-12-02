@@ -365,6 +365,17 @@ The catalog search overlay and its bookmark control extend the established syste
 - **Search palette:** the standard overlay scrim with a floating panel — 8px radius, hairline border, floating shadow, width capped at 640px, offset from the top edge — an input row over grouped result rows. Group headers are Instrument Labels, type icons reuse the accent, rows take the standard hover wash, and match highlighting is a `<mark>` on a 24% amethyst wash with inherited ink: a mark, not a badge.
 - **Bookmark:** the shared row-action button — outline glyph while unfavorited (affordance), `fill` + amethyst ink while pinned (state, `row-action--pinned`), same 26/36px metrics as its neighbours. On rows it sits left of the action pair, hover-revealed on fine pointers and pinned visible when favorited; its cell reserves the extra width so the reveal never shifts the row. Cards and touch surfaces show it always.
 
+### Onboarding & Guides (approved 2026-12-02)
+
+Onboarding is calibration, not a tour: the frame dims, the instrument in use stays lit, and one quiet popover explains it. No arrows, gradients, glow, or celebratory motion.
+- **Scrim & reticle:** four flat `--bg-overlay` rectangles around a cutout (anchor + 6px, 4px radius), a 1px `--accent` hairline, and four 10px corner brackets drawn 2px outside at 1.5px. The hole is real: the anchored control stays clickable, everything dimmed does not.
+- **Popover:** 340px, 4px radius, hairline border, `--shadow-lg`, 16px padding. Header is an Instrument Label (`02 / 07 · NOTEBOOK`); title 17/600; body 13/1.55; a 2px progress track (accent fill, 0.2s); footer `Skip tour` plus `Back` and `Next`/`Done`. No caret. A waiting step swaps the label suffix to `WAITING FOR RUN` / `A CHART` / … and drops the fill to 60%.
+- **Motion:** 0.15s ease on the cutout; the popover fades and rises 4px per step. Reduced motion removes both. Never scale or bounce.
+- **Responsive:** ≤768px the card docks flush to the bottom edge (full width, 4px top corners, `100dvh` max, safe-area padding); the spotlight stays.
+- **A11y:** `role="dialog"` (no `aria-modal`), labelled/described, focus into the popover and restored on close, Tab trapped, Escape skips, arrows step only while focus is inside, a polite live region announces `Step N of M`.
+- **Reveal rule:** hover-only affordances inside the active anchor (cell toolbar, add-cell bar) are forced visible via `[data-tour-active]`. Never spotlight an invisible control.
+- **Anchors:** `data-tour` values come from `web/src/onboarding/anchors.ts`; a missing anchor degrades to a centered card. Steps that advance on a real action carry `clickToAdvance` and a quiet `Do it for me`.
+
 ## Do's and Don'ts
 
 ### Do:
