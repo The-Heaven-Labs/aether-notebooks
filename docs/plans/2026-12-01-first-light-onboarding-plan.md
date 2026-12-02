@@ -2241,7 +2241,7 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
     return () => cancelAnimationFrame(raf)
   }, [step?.anchor])
 
-  // Re-measure without scrolling on viewport changes.
+  // Re-measure without scrolling on viewport changes, at most once per frame.
   useEffect(() => {
     if (!step?.anchor) return
     const measure = () => {
@@ -2250,11 +2250,17 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
       const r = el.getBoundingClientRect()
       setRect(r.width > 0 && r.height > 0 ? { top: r.top, left: r.left, width: r.width, height: r.height } : null)
     }
-    window.addEventListener('resize', measure)
-    window.addEventListener('scroll', measure, true)
+    let frame = 0
+    const schedule = () => {
+      if (frame) return
+      frame = requestAnimationFrame(() => { frame = 0; measure() })
+    }
+    window.addEventListener('resize', schedule)
+    window.addEventListener('scroll', schedule, true)
     return () => {
-      window.removeEventListener('resize', measure)
-      window.removeEventListener('scroll', measure, true)
+      if (frame) cancelAnimationFrame(frame)
+      window.removeEventListener('resize', schedule)
+      window.removeEventListener('scroll', schedule, true)
     }
   }, [step?.anchor])
 
@@ -2297,12 +2303,20 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
         height: rect.height + padding * 2,
       }
     : null
-  const placement = computePlacement({
-    anchor: cut ?? { top: window.innerHeight / 2, left: window.innerWidth / 2, width: 0, height: 0 },
-    popover: size,
-    viewport: { width: window.innerWidth, height: window.innerHeight },
-    preferred: step.placement ?? 'auto',
-  })
+  // Centered card: no anchor, so do not run placement (a synthetic anchor at
+  // the viewport center would land the card below center).
+  const placement = cut
+    ? computePlacement({
+        anchor: cut,
+        popover: size,
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        preferred: step.placement ?? 'auto',
+      })
+    : {
+        side: 'bottom' as const,
+        top: Math.max(12, (window.innerHeight - size.height) / 2),
+        left: Math.max(12, (window.innerWidth - size.width) / 2),
+      }
   const isLast = index === tour.steps.length - 1
 
   return createPortal(
