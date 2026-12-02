@@ -91,6 +91,53 @@ func TestDemoConnectorCannotBeDeletedOrEdited(t *testing.T) {
 	require.Equal(t, true, got["is_demo"])
 }
 
+// TestDemoConnectorCannotBeLinkedToWarehouse pins the reserved demo connector
+// out of warehouse management: an admin can never attach the sample dataset to
+// a warehouse (which would make it a managed, provisioned connector).
+func TestDemoConnectorCannotBeLinkedToWarehouse(t *testing.T) {
+	srv := setupTestServer(t)
+	token := registerAndGetToken(t, srv, "demo-warehouse@example.com", "Demo Org")
+	demo := demoConnectorRow(t, srv, token)
+	id, _ := demo["id"].(string)
+	require.NotEmpty(t, id)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/warehouses",
+		bytes.NewBufferString(`{"name":"Demo Warehouse"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var warehouse map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &warehouse))
+	warehouseID, _ := warehouse["id"].(string)
+	require.NotEmpty(t, warehouseID)
+
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/connectors/"+id+"/warehouse",
+		bytes.NewBufferString(`{"warehouse_id":"`+warehouseID+`"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "the sample connector cannot be edited")
+
+	var linked *string
+	require.NoError(t, srv.DB().Pool.QueryRow(context.Background(),
+		`SELECT warehouse_id::text FROM connectors WHERE id = $1`, id).Scan(&linked))
+	require.Nil(t, linked, "the demo connector must stay unmanaged")
+
+	// An explicit unlink is also an edit and is refused the same way.
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/connectors/"+id+"/warehouse",
+		bytes.NewBufferString(`{"warehouse_id":null}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "the sample connector cannot be edited")
+}
+
 func TestDemoConnectorHiddenFromSearch(t *testing.T) {
 	srv := setupTestServer(t)
 	token := registerAndGetToken(t, srv, "demo-search@example.com", "Demo Org")
