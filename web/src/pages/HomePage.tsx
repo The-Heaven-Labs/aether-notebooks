@@ -22,6 +22,8 @@ import { Folder as FolderIcon, BookOpen, Bookmark, LayoutDashboard, Database, Ho
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { resolveInitialHomeFolder } from '../utils/homeFolder'
 import { formatFolderPath } from '../utils/folderPath'
+import { StartHereCard } from '../onboarding/StartHereCard'
+import { useTours } from '../onboarding/TourProvider'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -835,6 +837,13 @@ export function HomePage() {
     !connectorsHaveContent &&
     !dashboardsHaveContent
 
+  // The first-run fallback for a user who left the tour early: the starter
+  // notebook already lives in the home folder, so the card belongs above the
+  // listing rather than inside the empty state it would never reach.
+  const { doc, status } = useTours()
+  const showStartHere =
+    !!doc && !doc.legacy && !doc.checklist_dismissed && status('notebook') !== 'completed'
+
   // The chip toggles the view in place: every other param (notably `folder`)
   // rides along, so leaving the view lands back where the user was.
   function toggleFavoritesView() {
@@ -1285,6 +1294,8 @@ export function HomePage() {
                 + New Folder
               </button>
             </div>
+
+            {showStartHere && <StartHereCard isAdmin={user?.role === 'admin'} />}
 
             {/* Inline create form */}
             {creating && (
