@@ -86,6 +86,7 @@ type Agent struct {
 	Description           string         `json:"description,omitempty"`
 	ModelConfigID         *string        `json:"model_config_id,omitempty"`
 	SubagentModelConfigID *string        `json:"subagent_model_config_id,omitempty"`
+	FallbackModelConfigID *string        `json:"fallback_model_config_id,omitempty"`
 	SystemPrompt          string         `json:"system_prompt,omitempty"`
 	SkillIDs              []string       `json:"skill_ids"`
 	Skills                []Skill        `json:"skills,omitempty"`

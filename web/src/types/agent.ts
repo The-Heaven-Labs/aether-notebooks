@@ -5,6 +5,7 @@ export interface Agent {
   description?: string
   model_config_id?: string
   subagent_model_config_id?: string
+  fallback_model_config_id?: string
   system_prompt?: string
   skill_ids: string[]
   skills?: Skill[]

@@ -59,6 +59,7 @@ var BuiltinTools = []BuiltinToolDef{
 	{Name: "read_permissions", Description: "Read ACL entries", HandlerName: "read_permissions", Rev: builtinSeedRev},
 	{Name: "update_permissions", Description: "Update ACL entries", HandlerName: "update_permissions", Rev: builtinSeedRev},
 	{Name: "export_notebook", Description: "Export notebook as ipynb", HandlerName: "export_notebook", Rev: builtinSeedRev},
+	{Name: "export_notebook_html", Description: "Export notebook as HTML", HandlerName: "export_notebook_html", Rev: builtinSeedRev},
 	{Name: "import_notebook", Description: "Import notebook from ipynb", HandlerName: "import_notebook", Rev: builtinSeedRev},
 	{Name: "get_notebook_context", Description: "Get full notebook context", HandlerName: "get_notebook_context", Rev: builtinSeedRev},
 	{Name: "list_skills", Description: "List available skills", HandlerName: "list_skills", Rev: builtinSeedRev},

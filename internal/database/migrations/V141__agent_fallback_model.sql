@@ -1,0 +1,1 @@
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS fallback_model_config_id UUID REFERENCES model_configs(id) ON DELETE SET NULL;
