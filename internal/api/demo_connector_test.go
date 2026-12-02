@@ -407,3 +407,27 @@ func TestBackfillRepairsUndecryptableDemoConfig(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }
+
+// TestDemoConnectorGuardsKeepMalformedIDsOn4xx pins that the demo guard helper
+// short-circuits malformed ids instead of letting Postgres' 22P02 turn these
+// endpoints into 500s.
+func TestDemoConnectorGuardsKeepMalformedIDsOn4xx(t *testing.T) {
+	srv := setupTestServer(t)
+	token := registerAndGetToken(t, srv, "demo-malformed@example.com", "Demo Org")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/trash/restore",
+		bytes.NewBufferString(`{"type":"connector","id":"not-a-uuid"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	require.NotEqual(t, http.StatusInternalServerError, rec.Code)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/connectors/not-a-uuid/default", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	require.NotEqual(t, http.StatusInternalServerError, rec.Code)
+	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+}

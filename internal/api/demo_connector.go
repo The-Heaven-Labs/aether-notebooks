@@ -45,6 +45,7 @@ func (s *Server) ensureDemoConnector(ctx context.Context, q querier, orgID strin
 			`UPDATE connectors SET config_encrypted = $1 WHERE id = $2`, encrypted, id); err != nil {
 			return "", err
 		}
+		slog.Info("demo connector config re-encrypted", "org_id", orgID, "connector_id", id)
 	}
 
 	// The ACL upsert below is an INSERT … SELECT over the Everyone group, so a
@@ -70,8 +71,13 @@ func (s *Server) ensureDemoConnector(ctx context.Context, q querier, orgID strin
 }
 
 // connectorIsDemo reports whether id is orgID's built-in sample connector.
-// A missing row is not an error (the callers keep their own 404 semantics).
+// A missing row is not an error (the callers keep their own 404 semantics), and
+// a malformed id short-circuits before Postgres raises 22P02 so callers keep
+// their prior 4xx status instead of a 500.
 func (s *Server) connectorIsDemo(ctx context.Context, id, orgID string) (bool, error) {
+	if !isValidUUID(id) {
+		return false, nil
+	}
 	var isDemo bool
 	err := s.db.Pool.QueryRow(ctx,
 		`SELECT is_demo FROM connectors WHERE id = $1 AND org_id = $2`,
