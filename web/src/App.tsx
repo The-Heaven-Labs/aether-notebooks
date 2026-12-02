@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-route
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useAuth, useAuthProvider, AuthContext } from './hooks/useAuth'
 import { LoadingPage } from './components/LoadingPage'
+import { TourProvider } from './onboarding/TourProvider'
 import './styles/theme.css'
 
 // Route-level code splitting: each page loads on first visit instead of
@@ -52,7 +53,12 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     sessionStorage.setItem('aether_redirect_after_login', location.pathname + location.search)
     return <Navigate to="/login" replace />
   }
-  return <>{children}</>
+  // The tour provider lives above the page component, not inside AppShell:
+  // pages call `useTourAutoStart` in their own render, which runs above the
+  // shell they return, so a provider mounted by the shell would never reach
+  // them. Unauthenticated and public routes stay outside it, so they create no
+  // tour state and make no onboarding request.
+  return <TourProvider>{children}</TourProvider>
 }
 
 function AppRoutes() {
