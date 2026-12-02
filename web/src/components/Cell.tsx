@@ -488,13 +488,15 @@ export const Cell = memo(function Cell({
     : undefined
   const inheritedConnector = cell.connector_id ? undefined : notebookConnector
   const effectiveConnector = connector ?? inheritedConnector
-  // Execution pickers never list provisioners that cannot serve this viewer;
-  // a stored reference to one falls back to "Inherit from notebook" instead
-  // of a blank/mismatched select (the reference stays until reassigned). The
-  // hint explains the fallback; it is wired via aria-describedby on the select.
-  // The hint also needs a known catalog: the page gates loading, so an empty
-  // connectors prop means "can't tell" — never "unavailable".
-  const executableConnectors = executableConnectorOptions(connectors)
+  // Execution pickers never list blocked provisioners, and they only list the
+  // demo connector when it is this cell's effective connector (or the org has
+  // no real connector). A stored reference to a hidden one falls back to
+  // "Inherit from notebook" instead of a blank/mismatched select (the
+  // reference stays until reassigned). The hint explains the fallback; it is
+  // wired via aria-describedby on the select. The hint also needs a known
+  // catalog: the page gates loading, so an empty connectors prop means "can't
+  // tell" — never "unavailable".
+  const executableConnectors = executableConnectorOptions(connectors, cell.connector_id ?? notebookConnectorId)
   const selectedConnectorVisible = cell.connector_id != null && executableConnectors.some((c) => c.id === cell.connector_id)
   const connectorHintId = useId()
   const connectorHidden = connectors.length > 0 && isHiddenSelection(cell.connector_id, executableConnectors)

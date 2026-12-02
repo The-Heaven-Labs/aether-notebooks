@@ -4,16 +4,18 @@ import { connectorOptionLabel, demoConnectorOptions, executableConnectorOptions,
 interface TestConnector {
   id: string
   name: string
+  type: string
+  is_demo?: boolean
   is_provisioner?: boolean
   can_use?: boolean
 }
 
 const CONNECTORS: TestConnector[] = [
-  { id: 'svc', name: 'Service', can_use: true },
-  { id: 'prov-blocked', name: 'Blocked provisioner', is_provisioner: true, can_use: false },
-  { id: 'prov-allowed', name: 'Allowed provisioner', is_provisioner: true, can_use: true },
-  { id: 'prov-unknown', name: 'Unknown provisioner', is_provisioner: true },
-  { id: 'view-only', name: 'View only', can_use: false },
+  { id: 'svc', name: 'Service', type: 'postgres', can_use: true },
+  { id: 'prov-blocked', name: 'Blocked provisioner', type: 'clickhouse', is_provisioner: true, can_use: false },
+  { id: 'prov-allowed', name: 'Allowed provisioner', type: 'clickhouse', is_provisioner: true, can_use: true },
+  { id: 'prov-unknown', name: 'Unknown provisioner', type: 'clickhouse', is_provisioner: true },
+  { id: 'view-only', name: 'View only', type: 'postgres', can_use: false },
 ]
 
 function ids(connectors: TestConnector[]): string[] {
@@ -78,7 +80,7 @@ describe('executableConnectorOptions', () => {
 
   test('hides a non-executable provisioner even when it is the only option', () => {
     const onlyBlocked: TestConnector[] = [
-      { id: 'prov-blocked', name: 'Blocked provisioner', is_provisioner: true, can_use: false },
+      { id: 'prov-blocked', name: 'Blocked provisioner', type: 'clickhouse', is_provisioner: true, can_use: false },
     ]
     expect(executableConnectorOptions(onlyBlocked)).toEqual([])
   })
@@ -97,19 +99,47 @@ describe('executableConnectorOptions', () => {
 
   test('hides every non-executable provisioner in a mixed list', () => {
     const connectors: TestConnector[] = [
-      { id: 'prov-a', name: 'A', is_provisioner: true, can_use: false },
-      { id: 'prov-b', name: 'B', is_provisioner: true, can_use: false },
+      { id: 'prov-a', name: 'A', type: 'clickhouse', is_provisioner: true, can_use: false },
+      { id: 'prov-b', name: 'B', type: 'clickhouse', is_provisioner: true, can_use: false },
     ]
     expect(executableConnectorOptions(connectors)).toEqual([])
   })
 
   test('only can_use === false hides — falsey-but-not-false values stay', () => {
-    const connectors = [{ id: 'weird', name: 'Weird', is_provisioner: true, can_use: undefined }]
+    const connectors = [{ id: 'weird', name: 'Weird', type: 'clickhouse', is_provisioner: true, can_use: undefined }]
     expect(ids(executableConnectorOptions(connectors as TestConnector[]))).toEqual(['weird'])
   })
 
   test('returns an empty list unchanged', () => {
     expect(executableConnectorOptions([])).toEqual([])
+  })
+
+  describe('demo connector policy', () => {
+    const real: TestConnector = { id: 'r1', name: 'Warehouse', type: 'clickhouse' }
+    const demo: TestConnector = { id: 'd1', name: 'Sample data', type: 'demo', is_demo: true }
+
+    test('hides the demo connector when real connectors exist', () => {
+      expect(ids(executableConnectorOptions([real, demo]))).toEqual(['r1'])
+    })
+
+    test('returns the demo connector when it is the only option', () => {
+      expect(ids(executableConnectorOptions([demo]))).toEqual(['d1'])
+    })
+
+    test('retains a demo connector that is the current value', () => {
+      expect(ids(executableConnectorOptions([real, demo], 'd1'))).toEqual(['r1', 'd1'])
+    })
+
+    test('does not retain the demo when the current value is a real connector', () => {
+      expect(ids(executableConnectorOptions([real, demo], 'r1'))).toEqual(['r1'])
+    })
+
+    test('leaves the demo available beside a blocked provisioner', () => {
+      const blocked: TestConnector = { id: 'p1', name: 'Provisioner', type: 'clickhouse', is_provisioner: true, can_use: false }
+      expect(ids(executableConnectorOptions([blocked, demo]))).toEqual(['d1'])
+      // and still hides a blocked provisioner that happens to be current
+      expect(ids(executableConnectorOptions([blocked, demo], 'p1'))).toEqual(['d1'])
+    })
   })
 })
 

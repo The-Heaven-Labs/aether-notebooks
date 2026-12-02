@@ -32,18 +32,6 @@ export function connectorOptionLabel(c: Pick<PickerConnector, 'name' | 'is_provi
 }
 
 /**
- * Hides provisioner connectors that cannot execute for the current viewer.
- * A blocked provisioner is never listed — not even when it is the current
- * selection (callers fall back to their placeholder; the stored reference
- * remains until the user picks another connector).
- */
-export function executableConnectorOptions<T extends PickerConnector>(
-  connectors: T[],
-): T[] {
-  return connectors.filter(c => !isBlockedProvisioner(c))
-}
-
-/**
  * True when a stored connector reference points at something the picker's
  * rendered options do not contain — the placeholder-plus-hint state.
  *
@@ -67,6 +55,9 @@ export interface DemoAwareConnector {
   can_use?: boolean
 }
 
+/** Every field the shared execution-picker rule reads. */
+export type PickerOptionConnector = PickerConnector & DemoAwareConnector
+
 /**
  * Hides the built-in sample connector from execution pickers unless it is the
  * resource's current value or the org has no real connector to offer. The tour
@@ -88,4 +79,23 @@ export function demoConnectorOptions<T extends DemoAwareConnector>(
     return current ? [...real, current] : real
   }
   return [...connectors]
+}
+
+/**
+ * The shared execution-picker rule: hides the built-in sample connector (unless
+ * it is the current value or the org has nothing else) and then removes
+ * provisioner connectors that cannot execute for the current viewer. Both
+ * filters live here so every picker — the shared selector, the per-cell picker
+ * and the Tools form — applies the same policy.
+ *
+ * A blocked provisioner is never listed — not even when it is the current
+ * selection (callers fall back to their placeholder; the stored reference
+ * remains until the user picks another connector). The demo filter runs first
+ * because it counts real, executable connectors.
+ */
+export function executableConnectorOptions<T extends PickerOptionConnector>(
+  connectors: T[],
+  currentValue?: string | null,
+): T[] {
+  return demoConnectorOptions(connectors, currentValue).filter(c => !isBlockedProvisioner(c))
 }
