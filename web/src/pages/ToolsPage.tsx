@@ -372,7 +372,7 @@ function ToolFormFields({ form, setForm, connectors, connectorsReady, editing, n
   const addParam = () => setForm(f => ({ ...f, parameters: [...f.parameters, { name: '', type: 'string', description: '', required: false }] }))
   const removeParam = (i: number) => setForm(f => ({ ...f, parameters: f.parameters.filter((_, idx) => idx !== i) }))
 
-  const connectorOptions = executableConnectorOptions(connectors)
+  const connectorOptions = executableConnectorOptions(connectors, form.connector_id)
   // A stored reference to a hidden connector must not blank or mismatch the
   // select: fall back to the placeholder (the reference stays in the form
   // until the user picks another connector). The hint explains the fallback,

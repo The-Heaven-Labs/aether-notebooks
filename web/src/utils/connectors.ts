@@ -32,18 +32,6 @@ export function connectorOptionLabel(c: Pick<PickerConnector, 'name' | 'is_provi
 }
 
 /**
- * Hides provisioner connectors that cannot execute for the current viewer.
- * A blocked provisioner is never listed — not even when it is the current
- * selection (callers fall back to their placeholder; the stored reference
- * remains until the user picks another connector).
- */
-export function executableConnectorOptions<T extends PickerConnector>(
-  connectors: T[],
-): T[] {
-  return connectors.filter(c => !isBlockedProvisioner(c))
-}
-
-/**
  * True when a stored connector reference points at something the picker's
  * rendered options do not contain — the placeholder-plus-hint state.
  *
@@ -56,4 +44,58 @@ export function isHiddenSelection(
   options: { id: string }[],
 ): boolean {
   return value != null && value !== '' && !options.some(o => o.id === value)
+}
+
+/** Connector fields the demo-visibility rule reads. */
+export interface DemoAwareConnector {
+  id: string
+  type: string
+  is_demo?: boolean
+  is_provisioner?: boolean
+  can_use?: boolean
+}
+
+/** Every field the shared execution-picker rule reads. */
+export type PickerOptionConnector = PickerConnector & DemoAwareConnector
+
+/**
+ * Hides the built-in sample connector from execution pickers unless it is the
+ * resource's current value or the org has no real connector to offer. The tour
+ * layer bypasses pickers entirely (the starter notebook stores the id), so
+ * this rule never makes the sample dataset unreachable.
+ *
+ * A blocked provisioner is not a usable "real" connector: execution pickers
+ * remove it ({@link executableConnectorOptions}), so counting it here would
+ * hide the demo and leave the picker empty.
+ */
+export function demoConnectorOptions<T extends DemoAwareConnector>(
+  connectors: T[],
+  currentValue?: string | null,
+): T[] {
+  const isDemo = (c: DemoAwareConnector) => c.is_demo === true || c.type === 'demo'
+  const real = connectors.filter(c => !isDemo(c) && !isBlockedProvisioner(c))
+  if (real.length > 0) {
+    const current = connectors.find(c => c.id === currentValue && isDemo(c))
+    return current ? [...real, current] : real
+  }
+  return [...connectors]
+}
+
+/**
+ * The shared execution-picker rule: hides the built-in sample connector (unless
+ * it is the current value or the org has nothing else) and then removes
+ * provisioner connectors that cannot execute for the current viewer. Both
+ * filters live here so every picker — the shared selector, the per-cell picker
+ * and the Tools form — applies the same policy.
+ *
+ * A blocked provisioner is never listed — not even when it is the current
+ * selection (callers fall back to their placeholder; the stored reference
+ * remains until the user picks another connector). The demo filter runs first
+ * because it counts real, executable connectors.
+ */
+export function executableConnectorOptions<T extends PickerOptionConnector>(
+  connectors: T[],
+  currentValue?: string | null,
+): T[] {
+  return demoConnectorOptions(connectors, currentValue).filter(c => !isBlockedProvisioner(c))
 }

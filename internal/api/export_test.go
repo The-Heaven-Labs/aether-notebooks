@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -68,4 +69,10 @@ func (s *Server) MCPToolContextForTest(r *http.Request, claims *auth.Claims) *ag
 // its fail-closed behavior for scoped OAuth tokens.
 func MCPToolsForTokenForTest(claims *auth.Claims) map[string]struct{} {
 	return mcpToolsForToken(claims)
+}
+
+// SetDemoSeederForTest replaces the sample-connector seeder used by org
+// creation. Pass nil to restore the real ensureDemoConnector.
+func (s *Server) SetDemoSeederForTest(seeder func(context.Context, string) (string, error)) {
+	s.demoSeeder = seeder
 }

@@ -39,6 +39,8 @@ import { DashboardVariablesPanel } from '../components/DashboardVariablesPanel'
 import { AppSettingsPanel } from '../components/AppSettingsPanel'
 import { AppHealthPanel } from '../components/AppHealthPanel'
 import { DashboardVersionsPanel, useDashboardVersions } from '../components/DashboardVersionsPanel'
+import { TOUR_ANCHOR } from '../onboarding/anchors'
+import { useTourAutoStart } from '../onboarding/useTourAutoStart'
 import { ConnectorSelector } from '../components/ConnectorSelector'
 import { SqlEditor } from '../components/SqlEditor'
 import { VariableSelect } from '../components/VariableSelect'
@@ -488,6 +490,8 @@ export function DashboardEditorPage() {
     applyLayoutStop(layout, tabDrop)
   }, [applyLayoutStop, editingEnabled, tabs, widgets])
 
+  useTourAutoStart('dashboards', !isLoading)
+
   if (isLoading) {
     return (
       <AppShell>
@@ -625,6 +629,7 @@ export function DashboardEditorPage() {
           <button
             type="button"
             className="nav-btn"
+            data-tour={TOUR_ANCHOR.dashboards.variables}
             onClick={() => setShowVariables(true)}
             disabled={!editingEnabled}
             title={editingEnabled ? 'Manage dashboard variables and filters' : 'Editing is paused'}
@@ -674,6 +679,7 @@ export function DashboardEditorPage() {
               <button
                 type="button"
                 className="nav-btn"
+                data-tour={TOUR_ANCHOR.dashboards.publish}
                 onClick={() => publishDashboard.mutate()}
                 disabled={!editingEnabled || publishDashboard.isPending}
                 title={editingEnabled ? 'Publish the current draft' : 'Editing is paused'}
@@ -695,6 +701,7 @@ export function DashboardEditorPage() {
           </button>
           <button
             type="button"
+            data-tour={TOUR_ANCHOR.dashboards.addWidget}
             style={{
               ...styles.addWidgetBtn,
               ...(isMobileLayout ? styles.addWidgetBtnMobile : {}),
@@ -898,7 +905,7 @@ export function DashboardEditorPage() {
       )}
 
       {/* Main body */}
-      <div ref={layoutRef} style={{ ...styles.body, ...appContentWidthStyle(appWidth) }}>
+      <div ref={layoutRef} data-tour={TOUR_ANCHOR.dashboards.widgets} style={{ ...styles.body, ...appContentWidthStyle(appWidth) }}>
         {variables.length > 0 && <DashboardVariableBar />}
         {widgets.length === 0 ? (
           <EmptyState

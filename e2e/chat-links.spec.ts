@@ -1,5 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
-import { registerAndOnboard, login } from './helpers'
+import { registerAndOnboard, login, disableOnboarding } from './helpers'
 import {
   BASE_URL,
   PASSWORD,
@@ -71,6 +71,7 @@ async function shareWithNewRecipient(
 // loginKeepingRedirect logs in without the shared helper's waitForURL('/'):
 // ProtectedRoute stores the deep link and LoginPage returns to it after auth.
 async function loginKeepingRedirect(page: Page, email: string, password: string, returnPath: string) {
+  await disableOnboarding(page)
   await page.goto('/login')
   await page.fill('input[type="email"]', email)
   await page.locator('input[type="email"]').press('Enter')
@@ -97,12 +98,14 @@ test.describe('chat links', () => {
 
   test('a shared recipient opens the link read-only and sees live updates', async ({ browser, request }) => {
     const ownerPage = await browser.newPage()
+    await disableOnboarding(ownerPage)
     try {
       const { token, headers, sessionId } = await ownerWithSession(request, ownerPage)
       await sendWsMessage(sessionId, token, 'first message')
       const recipient = await shareWithNewRecipient(request, headers, sessionId)
 
       const recipientPage = await browser.newPage()
+      await disableOnboarding(recipientPage)
       try {
         await login(recipientPage, recipient.email, PASSWORD)
         await recipientPage.goto(`/chats/${sessionId}`)
@@ -123,6 +126,7 @@ test.describe('chat links', () => {
 
   test('a logged-out visitor returns to the chat link after login', async ({ browser, page, request }) => {
     const ownerPage = await browser.newPage()
+    await disableOnboarding(ownerPage)
     try {
       const { headers, sessionId } = await ownerWithSession(request, ownerPage)
       const recipient = await shareWithNewRecipient(request, headers, sessionId)
@@ -139,6 +143,7 @@ test.describe('chat links', () => {
 
   test('an unauthorized user sees no-access, and a bad id shows not-found', async ({ browser, page, request }) => {
     const ownerPage = await browser.newPage()
+    await disableOnboarding(ownerPage)
     try {
       const { sessionId } = await ownerWithSession(request, ownerPage)
 

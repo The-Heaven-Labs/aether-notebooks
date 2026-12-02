@@ -620,7 +620,7 @@ func (s *Server) handleListTrash(w http.ResponseWriter, r *http.Request) {
 		nRows.Close()
 	}
 
-	cRows, err := s.db.Pool.Query(ctx, `SELECT id, name, deleted_at FROM connectors WHERE org_id = $1 AND deleted_at IS NOT NULL ORDER BY deleted_at DESC`, claims.OrgID)
+	cRows, err := s.db.Pool.Query(ctx, `SELECT id, name, deleted_at FROM connectors WHERE org_id = $1 AND deleted_at IS NOT NULL AND is_demo = false ORDER BY deleted_at DESC`, claims.OrgID)
 	if err == nil {
 		for cRows.Next() {
 			var item trashItem
@@ -706,6 +706,21 @@ func (s *Server) handleRestoreFromTrash(w http.ResponseWriter, r *http.Request) 
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request")
 		return
+	}
+
+	// The built-in sample connector is never trashed, but it is checked before
+	// the permission gate so a direct restore attempt always reports the real
+	// reason (400) rather than an ACL denial.
+	if req.Type == "connector" {
+		isDemo, err := s.connectorIsDemo(ctx, req.ID, claims.OrgID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "restore failed")
+			return
+		}
+		if isDemo {
+			writeError(w, http.StatusBadRequest, "the sample connector cannot be restored")
+			return
+		}
 	}
 
 	allowed, _ := s.checkPermission(ctx, claims.UserID, claims.OrgID, claims.Role, req.Type, req.ID, "edit")

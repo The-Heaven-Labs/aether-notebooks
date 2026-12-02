@@ -4,6 +4,7 @@ import { Bot } from 'lucide-react'
 import { TopBar } from './TopBar'
 import { Sidebar } from './Sidebar'
 import { api } from '../api/client'
+import { TourHost } from '../onboarding/TourHost'
 
 // Heavy, interaction-gated pieces of the shell. Keeping them lazy means pages
 // don't pay for the agent chat UI, the shortcuts dialog, the search palette,
@@ -317,49 +318,54 @@ export function AppShell({ children, noPadding, bare }: Props) {
 
   return (
     <AgentPanelLayoutContext.Provider value={layoutVersion}>
-    <div className="app-shell" style={styles.root}>
-      <a href="#main-content" className="skip-link">Skip to content</a>
-      <TopBar
-        onShowShortcuts={() => setShowShortcuts(true)}
-        onOpenSearch={() => setShowSearch(true)}
-      />
-      <div style={{
-        ...styles.body,
-        ...(showGlobalAgent && !globalAgentMinimized && globalAgentDocked && !isChatPage ? { paddingRight: globalAgentWidth } : {}),
-      }}>
-        <Sidebar />
-        <main id="main-content" style={{ ...styles.main, background: 'var(--bg-primary)', ...(noPadding ? { padding: 0, overflow: 'auto', display: 'flex', flexDirection: 'column' } : {}) }}>
-          {visibleMotds.map(motd => (
-            <div key={motd.id} style={motdStyles.banner}>
-              <div style={motdStyles.bannerContent}>
-                {motd.title && <strong style={motdStyles.bannerTitle}>{motd.title}:</strong>}
-                <Suspense fallback={null}>
-                  <MotdMarkdown content={motd.content} />
-                </Suspense>
+      <div className="app-shell" style={styles.root}>
+        {/* First-run redirect + the active tour. Never mounted in bare mode:
+            the App surface and public pages run no tours. The provider itself
+            lives in ProtectedRoute, above the page that calls
+            `useTourAutoStart`. */}
+        <TourHost />
+        <a href="#main-content" className="skip-link">Skip to content</a>
+        <TopBar
+          onShowShortcuts={() => setShowShortcuts(true)}
+          onOpenSearch={() => setShowSearch(true)}
+        />
+        <div style={{
+          ...styles.body,
+          ...(showGlobalAgent && !globalAgentMinimized && globalAgentDocked && !isChatPage ? { paddingRight: globalAgentWidth } : {}),
+        }}>
+          <Sidebar />
+          <main id="main-content" style={{ ...styles.main, background: 'var(--bg-primary)', ...(noPadding ? { padding: 0, overflow: 'auto', display: 'flex', flexDirection: 'column' } : {}) }}>
+            {visibleMotds.map(motd => (
+              <div key={motd.id} style={motdStyles.banner}>
+                <div style={motdStyles.bannerContent}>
+                  {motd.title && <strong style={motdStyles.bannerTitle}>{motd.title}:</strong>}
+                  <Suspense fallback={null}>
+                    <MotdMarkdown content={motd.content} />
+                  </Suspense>
+                </div>
+                <button onClick={() => dismissMotd(motd.id)} style={motdStyles.bannerClose} title="Dismiss">×</button>
               </div>
-              <button onClick={() => dismissMotd(motd.id)} style={motdStyles.bannerClose} title="Dismiss">×</button>
-            </div>
-          ))}
-          {children}
-        </main>
+            ))}
+            {children}
+          </main>
+        </div>
+        {showShortcuts && (
+          <Suspense fallback={null}>
+            <ShortcutsModal onClose={() => setShowShortcuts(false)} />
+          </Suspense>
+        )}
+
+        {/* Search palette: mounted on first open so its chunk stays off the
+            shell's critical path, same as the shortcuts modal. The palette owns
+            its input, reset, and Escape; AppShell only holds the open bit. */}
+        {showSearch && (
+          <Suspense fallback={null}>
+            <SearchPalette open onClose={() => setShowSearch(false)} />
+          </Suspense>
+        )}
+
+        {agentOverlay}
       </div>
-      {showShortcuts && (
-        <Suspense fallback={null}>
-          <ShortcutsModal onClose={() => setShowShortcuts(false)} />
-        </Suspense>
-      )}
-
-      {/* Search palette: mounted on first open so its chunk stays off the
-          shell's critical path, same as the shortcuts modal. The palette owns
-          its input, reset, and Escape; AppShell only holds the open bit. */}
-      {showSearch && (
-        <Suspense fallback={null}>
-          <SearchPalette open onClose={() => setShowSearch(false)} />
-        </Suspense>
-      )}
-
-      {agentOverlay}
-    </div>
     </AgentPanelLayoutContext.Provider>
   )
 }

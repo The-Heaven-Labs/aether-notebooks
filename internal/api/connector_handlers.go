@@ -51,6 +51,10 @@ func (s *Server) handleCreateConnector(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "name and type are required")
 		return
 	}
+	if req.Type == models.ConnectorDemo {
+		writeError(w, http.StatusBadRequest, "connector type is reserved")
+		return
+	}
 	if _, ok := executor.GetDriver(req.Type); !ok {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("unsupported connector type: %s", req.Type))
 		return
@@ -173,12 +177,12 @@ func (s *Server) handleGetConnector(w http.ResponseWriter, r *http.Request) {
 	var encryptedConfig []byte
 	err = s.db.Pool.QueryRow(ctx,
 		`SELECT id, org_id, name, type, config_encrypted, max_rows, timeout_seconds, is_default, created_at, updated_at, folder_id, warehouse_id, table_allowlist, table_denylist,
-		        last_success_at, last_failure_at, COALESCE(last_error, '')
+		        last_success_at, last_failure_at, COALESCE(last_error, ''), is_demo
 		 FROM connectors WHERE id=$1 AND org_id=$2`,
 		id, claims.OrgID,
 	).Scan(&c.ID, &c.OrgID, &c.Name, &c.Type, &encryptedConfig,
 		&c.MaxRows, &c.TimeoutSeconds, &c.IsDefault, &c.CreatedAt, &c.UpdatedAt, &c.FolderID, &c.WarehouseID, &c.TableAllowlist, &c.TableDenylist,
-		&c.LastSuccessAt, &c.LastFailureAt, &c.LastError)
+		&c.LastSuccessAt, &c.LastFailureAt, &c.LastError, &c.IsDemo)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "connector not found")
 		return
@@ -202,7 +206,7 @@ func (s *Server) handleListConnectors(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := s.db.Pool.Query(ctx,
 		`SELECT c.id, c.org_id, c.name, c.type, c.config_encrypted, c.max_rows, c.timeout_seconds, c.is_default, c.created_at, c.updated_at, c.folder_id, c.warehouse_id, c.table_allowlist, c.table_denylist,
-		        c.last_success_at, c.last_failure_at, COALESCE(c.last_error, ''),
+		        c.last_success_at, c.last_failure_at, COALESCE(c.last_error, ''), c.is_demo,
 		        EXISTS (SELECT 1 FROM warehouses wp WHERE wp.provisioner_connector_id = c.id AND wp.org_id = c.org_id) AS is_provisioner,
 		        CASE WHEN w.provisioner_connector_id = c.id THEN w.allow_provisioner_execution ELSE false END AS allow_provisioner_execution
 		 FROM connectors c
@@ -236,7 +240,7 @@ func (s *Server) handleListConnectors(w http.ResponseWriter, r *http.Request) {
 		var isProvisioner, allowProvisionerExecution bool
 		if err := rows.Scan(&c.ID, &c.OrgID, &c.Name, &c.Type, &encryptedConfig,
 			&c.MaxRows, &c.TimeoutSeconds, &c.IsDefault, &c.CreatedAt, &c.UpdatedAt, &c.FolderID, &c.WarehouseID, &c.TableAllowlist, &c.TableDenylist,
-			&c.LastSuccessAt, &c.LastFailureAt, &c.LastError,
+			&c.LastSuccessAt, &c.LastFailureAt, &c.LastError, &c.IsDemo,
 			&isProvisioner, &allowProvisionerExecution); err != nil {
 			writeError(w, http.StatusInternalServerError, "scan failed")
 			return
@@ -323,6 +327,15 @@ func (s *Server) handleUpdateConnector(w http.ResponseWriter, r *http.Request) {
 	err := s.db.Pool.QueryRow(ctx, `SELECT org_id, type FROM connectors WHERE id=$1`, id).Scan(&orgID, &connType)
 	if err != nil || orgID != claims.OrgID {
 		writeError(w, http.StatusNotFound, "connector not found")
+		return
+	}
+	isDemo, err := s.connectorIsDemo(ctx, id, claims.OrgID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if isDemo {
+		writeError(w, http.StatusBadRequest, "the sample connector cannot be edited")
 		return
 	}
 
@@ -443,12 +456,12 @@ func (s *Server) handleUpdateConnector(w http.ResponseWriter, r *http.Request) {
 	var encryptedConfig []byte
 	err = s.db.Pool.QueryRow(ctx,
 		`SELECT id, org_id, name, type, config_encrypted, max_rows, timeout_seconds, is_default, created_at, updated_at, folder_id, warehouse_id, table_allowlist, table_denylist,
-		        last_success_at, last_failure_at, COALESCE(last_error, '')
+		        last_success_at, last_failure_at, COALESCE(last_error, ''), is_demo
 		 FROM connectors WHERE id=$1`,
 		id,
 	).Scan(&c.ID, &c.OrgID, &c.Name, &c.Type, &encryptedConfig,
 		&c.MaxRows, &c.TimeoutSeconds, &c.IsDefault, &c.CreatedAt, &c.UpdatedAt, &c.FolderID, &c.WarehouseID, &c.TableAllowlist, &c.TableDenylist,
-		&c.LastSuccessAt, &c.LastFailureAt, &c.LastError)
+		&c.LastSuccessAt, &c.LastFailureAt, &c.LastError, &c.IsDemo)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "db error")
 		return
@@ -474,6 +487,16 @@ func (s *Server) handleUpdateConnector(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSetDefaultConnector(w http.ResponseWriter, r *http.Request) {
 	claims := ClaimsFromContext(r.Context())
 	id := r.PathValue("id")
+
+	isDemo, err := s.connectorIsDemo(r.Context(), id, claims.OrgID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if isDemo {
+		writeError(w, http.StatusBadRequest, "the sample connector cannot be edited")
+		return
+	}
 
 	tx, err := s.db.Pool.Begin(r.Context())
 	if err != nil {
@@ -522,6 +545,16 @@ func (s *Server) handleDeleteConnector(w http.ResponseWriter, r *http.Request) {
 	connUUID, err := uuid.Parse(connID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "connector not found")
+		return
+	}
+
+	isDemo, err := s.connectorIsDemo(ctx, connUUID.String(), claims.OrgID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "delete failed")
+		return
+	}
+	if isDemo {
+		writeError(w, http.StatusBadRequest, "the sample connector cannot be deleted")
 		return
 	}
 

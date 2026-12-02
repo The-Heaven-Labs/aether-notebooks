@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { Suspense } from 'react'
 import * as Y from 'yjs'
 import { ResizableImage } from './MarkdownCell'
@@ -718,6 +718,71 @@ describe('CodeEditorView Yjs attach race', () => {
 })
 
 // ── Run endpoint footer ───────────────────────────────────────────────────────
+
+// The notebook tour's output step promises rows *and* timing, so one anchor
+// must span the result and the execution footer that carries the timing.
+describe('output tour anchor', () => {
+  const METRICS = { connect_time_ms: 1, query_time_ms: 2, render_time_ms: 3, total_time_ms: 4 }
+  const runAt = new Date('2026-12-01T14:32:05Z')
+
+  function renderOutputCell(outputs: CellType['outputs']) {
+    return renderWithProviders(
+      <Suspense fallback={null}>
+        <Cell
+          cell={{
+            id: 'cell-output',
+            notebook_id: 'nb-1',
+            type: 'code',
+            language: 'sql',
+            source: 'SELECT 1',
+            outputs,
+            position: 0,
+            created_at: '',
+            updated_at: '',
+            source_visible: true,
+            cell_collapsed: false,
+          }}
+          connectors={[]}
+          notebookId="nb-1"
+          onRun={vi.fn()}
+          onDelete={vi.fn()}
+          onSourceChange={vi.fn()}
+          onAssignConnector={vi.fn()}
+          metrics={METRICS}
+          runAt={runAt}
+        />
+      </Suspense>,
+    )
+  }
+
+  const TABLE: CellType['outputs'] = [{
+    type: 'table',
+    data: { columns: [{ name: 'val', type: 'integer' }], rows: [[1]] },
+  }]
+
+  it('contains both the result and the execution footer', async () => {
+    const { container } = renderOutputCell(TABLE)
+    const anchor = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>('[data-tour="cell.output"]')
+      expect(el).not.toBeNull()
+      return el!
+    })
+
+    // The table's own chrome…
+    expect(within(anchor).getByText(/1 row · 1 column/)).toBeInTheDocument()
+    // …and the timing / run stamp the step refers to.
+    expect(within(anchor).getByText(/⏱/)).toBeInTheDocument()
+    expect(within(anchor).getByText(/Ran/)).toBeInTheDocument()
+    expect(within(anchor).getByRole('status')).toBeInTheDocument()
+  })
+
+  it('renders the footer in a wrapper without the anchor when there are no outputs', () => {
+    renderOutputCell([])
+    const footer = screen.getByText(/Ran/)
+    expect(footer.closest('[data-tour="cell.output"]')).toBeNull()
+    expect(footer.closest('.aether-cell')).not.toBeNull()
+  })
+})
 
 describe('run endpoint footer', () => {
   const METRICS = { connect_time_ms: 1, query_time_ms: 2, render_time_ms: 3, total_time_ms: 4 }

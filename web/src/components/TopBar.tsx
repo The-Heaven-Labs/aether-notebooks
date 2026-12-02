@@ -4,6 +4,8 @@ import { Keyboard, Menu, Search } from 'lucide-react'
 import { useAuth } from '../hooks/useAuth'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { isApplePlatform } from '../utils/platform'
+import { TOUR_ANCHOR } from '../onboarding/anchors'
+import { GuidesMenu } from '../onboarding/GuidesMenu'
 import { Kbd } from './Kbd'
 import { openMobileSidebar } from './Sidebar'
 
@@ -83,6 +85,7 @@ export function TopBar({ onShowShortcuts, onOpenSearch }: TopBarProps) {
             title={`Search (${searchShortcut})`}
             aria-label="Search"
             aria-keyshortcuts="Control+K Meta+K"
+            data-tour={TOUR_ANCHOR.files.search}
           >
             <Search size={16} aria-hidden="true" />
           </button>
@@ -95,6 +98,7 @@ export function TopBar({ onShowShortcuts, onOpenSearch }: TopBarProps) {
             onClick={onOpenSearch}
             aria-label="Search"
             aria-keyshortcuts="Control+K Meta+K"
+            data-tour={TOUR_ANCHOR.files.search}
           >
             <Search size={14} style={styles.searchIcon} aria-hidden="true" />
             <span style={styles.searchPlaceholder}>Search files, dashboards, SQL…</span>
@@ -104,6 +108,7 @@ export function TopBar({ onShowShortcuts, onOpenSearch }: TopBarProps) {
       ) : (
         <div style={styles.spacer} />
       )}
+      <GuidesMenu onShowShortcuts={onShowShortcuts} />
       {onShowShortcuts && (
         <button
           style={styles.shortcutsBtn}

@@ -9,6 +9,8 @@ import { ToggleLeft, Calendar, Clock, Fingerprint, Ban, Binary, Table, BarChart2
 import { api, getToken } from '../api/client'
 import { getApiUrl } from '../config'
 import { formatValue, type ValueFormat } from '../utils/valueFormat'
+import { TOUR_ANCHOR } from '../onboarding/anchors'
+import { emitTourEvent } from '../onboarding/events'
 
 // The chart renderer (ECharts + chart UI) is the largest dependency of the
 // notebook page. Load it only when a cell actually renders a chart so
@@ -457,6 +459,10 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
     setView(v)
     if (storageKey) localStorage.setItem(storageKey, v)
     onViewModeChange?.(v)
+    // Any Chart click satisfies the tour's "turn it into a chart" step, even
+    // when the output is already a chart (a replayed step must not be inert).
+    // Table never advances it.
+    if (v === 'chart') emitTourEvent('cell.view.changed')
   }
 
   const onResizeMouseDown = useCallback((e: React.MouseEvent) => {
@@ -854,16 +860,23 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
             ))}
           </div>
         )}
-        {!fixedView && !hideExport && (
+        {/* The view toggle is the notebook tour's anchor, so it must survive
+            hideExport on editor surfaces — but only there. Public notebooks,
+            embeds and presentation mode pass hideExport without an
+            onViewModeChange and keep the toggle hidden, as before. */}
+        {!fixedView && (!hideExport || !!onViewModeChange) && (
           <div style={styles.viewToggle}>
             <button
               style={{ ...styles.viewBtn, ...(view === 'table' ? styles.viewBtnActive : {}), display: 'flex', alignItems: 'center', gap: 4 }}
+              aria-pressed={view === 'table'}
               onClick={() => handleViewChange('table')}
             >
               <Table size={12} /> Table
             </button>
             <button
               style={{ ...styles.viewBtn, ...(view === 'chart' ? styles.viewBtnActive : {}), display: 'flex', alignItems: 'center', gap: 4 }}
+              data-tour={TOUR_ANCHOR.notebook.viewToggle}
+              aria-pressed={view === 'chart'}
               onClick={() => handleViewChange('chart')}
             >
               <BarChart2 size={12} /> Chart

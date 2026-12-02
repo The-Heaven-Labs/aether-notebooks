@@ -1748,4 +1748,208 @@ func TestMigration136Favorites(t *testing.T) {
 	}
 }
 
+// TestMigration140Onboarding pins the First Light schema: the per-user tour
+// document and the demo connector flag, the one-demo-per-org slot that
+// deliberately covers soft-deleted rows (so a trash restore can never collide
+// with a reseeded demo), and the one-shot backfill that marks pre-existing
+// accounts legacy while leaving a real tour document untouched.
+func TestMigration140Onboarding(t *testing.T) {
+	dsn := os.Getenv("AETHER_DATABASE_URL")
+	if dsn == "" {
+		dsn = "postgres://aether:aether_dev@localhost:5432/aether?sslmode=disable"
+	}
+
+	db, err := database.Connect(context.Background(), dsn, "")
+	if err != nil {
+		t.Fatalf("failed to connect: %v", err)
+	}
+	defer db.Close()
+
+	if err := db.Migrate(context.Background()); err != nil {
+		t.Fatalf("migration failed: %v", err)
+	}
+
+	ctx := context.Background()
+
+	// Columns and defaults.
+	for _, tc := range []struct {
+		table, column, dataType, defaultPart string
+	}{
+		{"users", "onboarding", "jsonb", "'{}'::jsonb"},
+		{"connectors", "is_demo", "boolean", "false"},
+	} {
+		var dataType, nullable string
+		var def *string
+		if err := db.Pool.QueryRow(ctx, `
+			SELECT data_type, is_nullable, column_default
+			FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2`,
+			tc.table, tc.column).Scan(&dataType, &nullable, &def); err != nil {
+			t.Fatalf("%s.%s missing after V140: %v", tc.table, tc.column, err)
+		}
+		if dataType != tc.dataType || nullable != "NO" || def == nil || !strings.Contains(*def, tc.defaultPart) {
+			t.Fatalf("%s.%s = (%s, nullable=%s, default=%v), want (%s, NO, default containing %s)",
+				tc.table, tc.column, dataType, nullable, def, tc.dataType, tc.defaultPart)
+		}
+	}
+
+	// The partial index must cover every demo row, trashed ones included.
+	var idxDef string
+	if err := db.Pool.QueryRow(ctx, `
+		SELECT indexdef FROM pg_indexes
+		WHERE schemaname = 'public' AND indexname = 'idx_connectors_demo_per_org'`).Scan(&idxDef); err != nil {
+		t.Fatalf("idx_connectors_demo_per_org missing after V140: %v", err)
+	}
+	if !strings.Contains(idxDef, "(org_id)") || !strings.Contains(idxDef, "WHERE is_demo") {
+		t.Fatalf("idx_connectors_demo_per_org should be unique on (org_id) WHERE is_demo, got %q", idxDef)
+	}
+	if strings.Contains(idxDef, "deleted_at") {
+		t.Fatalf("idx_connectors_demo_per_org must keep covering soft-deleted rows, got %q", idxDef)
+	}
+
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var orgID string
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO orgs (name, slug)
+		VALUES ('V140 Onboarding Org', 'v140-onboarding-' || substr(gen_random_uuid()::text, 1, 8))
+		RETURNING id::text`).Scan(&orgID); err != nil {
+		t.Fatalf("seed org: %v", err)
+	}
+
+	const insertDemo = `INSERT INTO connectors (org_id, name, type, config_encrypted, is_demo)
+		VALUES ($1, 'V140 Demo Connector', 'demo', '\x'::bytea, TRUE)`
+
+	var demoID string
+	if err := tx.QueryRow(ctx, insertDemo+` RETURNING id::text`, orgID).Scan(&demoID); err != nil {
+		t.Fatalf("seed demo connector: %v", err)
+	}
+
+	expectDemoConflict := func(what string) {
+		t.Helper()
+		sp, err := tx.Begin(ctx)
+		if err != nil {
+			t.Fatalf("%s savepoint: %v", what, err)
+		}
+		_, err = sp.Exec(ctx, insertDemo, orgID)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+			t.Fatalf("%s = %v, want SQLSTATE 23505", what, err)
+		}
+		if err := sp.Rollback(ctx); err != nil {
+			t.Fatalf("%s rollback savepoint: %v", what, err)
+		}
+	}
+
+	expectDemoConflict("second demo insert")
+
+	// The trashed demo keeps the slot: this is the behavior that makes a later
+	// generic restore unable to collide with a reseeded demo.
+	if _, err := tx.Exec(ctx, `UPDATE connectors SET deleted_at = NOW() WHERE id = $1`, demoID); err != nil {
+		t.Fatalf("soft-delete demo connector: %v", err)
+	}
+	expectDemoConflict("demo insert while the existing demo is trashed")
+
+	// Seeding resurrects the trashed row instead of inserting a new one.
+	var resurrectedID string
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO connectors (org_id, name, type, config_encrypted, is_demo)
+		VALUES ($1, 'V140 Demo Connector', 'demo', '\x'::bytea, TRUE)
+		ON CONFLICT (org_id) WHERE is_demo
+		DO UPDATE SET deleted_at = NULL
+		RETURNING id::text`, orgID).Scan(&resurrectedID); err != nil {
+		t.Fatalf("resurrect demo connector: %v", err)
+	}
+	if resurrectedID != demoID {
+		t.Fatalf("resurrection returned id %s, want the original %s", resurrectedID, demoID)
+	}
+	var alive bool
+	if err := tx.QueryRow(ctx, `SELECT deleted_at IS NULL FROM connectors WHERE id = $1`, demoID).Scan(&alive); err != nil {
+		t.Fatalf("load resurrected demo connector: %v", err)
+	}
+	if !alive {
+		t.Fatal("resurrected demo connector is still soft-deleted")
+	}
+
+	// The slot is per org, not global: a second org can own its demo while the
+	// first org keeps exactly one.
+	var otherOrgID string
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO orgs (name, slug)
+		VALUES ('V140 Onboarding Other Org', 'v140-onboarding-other-' || substr(gen_random_uuid()::text, 1, 8))
+		RETURNING id::text`).Scan(&otherOrgID); err != nil {
+		t.Fatalf("seed second org: %v", err)
+	}
+	if _, err := tx.Exec(ctx, insertDemo, otherOrgID); err != nil {
+		t.Fatalf("demo connector for the second org: %v", err)
+	}
+	var firstOrgDemos int
+	if err := tx.QueryRow(ctx,
+		`SELECT COUNT(*) FROM connectors WHERE org_id = $1 AND is_demo`, orgID).Scan(&firstOrgDemos); err != nil {
+		t.Fatalf("count demo connectors for the first org: %v", err)
+	}
+	if firstOrgDemos != 1 {
+		t.Fatalf("first org has %d demo connectors, want exactly 1", firstOrgDemos)
+	}
+
+	// The migration's own backfill text, extracted from between its markers so
+	// the test cannot drift from the shipped statement.
+	content, err := os.ReadFile("migrations/V140__onboarding.sql")
+	if err != nil {
+		t.Fatalf("read migration: %v", err)
+	}
+	const startMarker, endMarker = "-- +backfill:start", "-- +backfill:end"
+	start := strings.Index(string(content), startMarker)
+	end := strings.Index(string(content), endMarker)
+	if start < 0 || end < 0 || end < start {
+		t.Fatal("backfill markers missing from V140")
+	}
+	backfill := string(content)[start+len(startMarker) : end]
+
+	var emptyUserID, activeUserID string
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO users (email, name)
+		VALUES ('v140-empty-' || substr(gen_random_uuid()::text, 1, 8) || '@test.local', 'V140 Empty')
+		RETURNING id::text`).Scan(&emptyUserID); err != nil {
+		t.Fatalf("seed user with default onboarding: %v", err)
+	}
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO users (email, name, onboarding)
+		VALUES ('v140-active-' || substr(gen_random_uuid()::text, 1, 8) || '@test.local', 'V140 Active',
+		        '{"version":1,"tours":{"files":{"status":"completed"}}}'::jsonb)
+		RETURNING id::text`).Scan(&activeUserID); err != nil {
+		t.Fatalf("seed user with a tour document: %v", err)
+	}
+
+	var activeBefore string
+	if err := tx.QueryRow(ctx, `SELECT onboarding::text FROM users WHERE id = $1`, activeUserID).Scan(&activeBefore); err != nil {
+		t.Fatalf("load tour document before backfill: %v", err)
+	}
+	if _, err := tx.Exec(ctx, backfill); err != nil {
+		t.Fatalf("run backfill: %v", err)
+	}
+
+	var emptyAfter, activeAfter string
+	if err := tx.QueryRow(ctx, `SELECT onboarding::text FROM users WHERE id = $1`, emptyUserID).Scan(&emptyAfter); err != nil {
+		t.Fatalf("load onboarding after backfill: %v", err)
+	}
+	if err := tx.QueryRow(ctx, `SELECT onboarding::text FROM users WHERE id = $1`, activeUserID).Scan(&activeAfter); err != nil {
+		t.Fatalf("load tour document after backfill: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(emptyAfter), &got); err != nil {
+		t.Fatalf("unmarshal backfilled onboarding %q: %v", emptyAfter, err)
+	}
+	if len(got) != 2 || got["version"] != float64(1) || got["legacy"] != true {
+		t.Fatalf("default onboarding after backfill = %s, want exactly version=1 and legacy=true", emptyAfter)
+	}
+	if activeAfter != activeBefore {
+		t.Fatalf("existing tour document changed: %s -> %s", activeBefore, activeAfter)
+	}
+}
+
 func strPtr(s string) *string { return &s }

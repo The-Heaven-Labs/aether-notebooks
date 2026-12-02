@@ -2,7 +2,9 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -113,6 +115,38 @@ func TestOrgCreate(t *testing.T) {
 	json.NewDecoder(orgW.Body).Decode(&orgResp)
 	assert.NotEmpty(t, orgResp["token"])
 	assert.NotNil(t, orgResp["org"])
+}
+
+// TestOrgCreateSucceedsWhenDemoSeedFails pins that the optional sample
+// connector is a convenience, not part of org creation: a failed seed must not
+// 500 or roll back the new org. The startup backfill heals it later.
+func TestOrgCreateSucceedsWhenDemoSeedFails(t *testing.T) {
+	srv := setupTestServer(t)
+	srv.SetDemoSeederForTest(func(context.Context, string) (string, error) {
+		return "", errors.New("seed unavailable")
+	})
+	t.Cleanup(func() { srv.SetDemoSeederForTest(nil) })
+
+	const email = "org-seed-failure@example.com"
+	token := registerAndGetToken(t, srv, email, "Seed Failure Org")
+	require.NotEmpty(t, token)
+
+	var orgID string
+	require.NoError(t, srv.DB().Pool.QueryRow(context.Background(),
+		`SELECT m.org_id FROM users u JOIN org_members m ON m.user_id = u.id WHERE u.email = $1`,
+		email).Scan(&orgID))
+
+	var seeded int
+	require.NoError(t, srv.DB().Pool.QueryRow(context.Background(),
+		`SELECT COUNT(*) FROM connectors WHERE org_id = $1 AND is_demo`, orgID).Scan(&seeded))
+	require.Zero(t, seeded, "the failing seed must leave no sample connector")
+
+	// The backfill heals the org once the seeder works again.
+	srv.SetDemoSeederForTest(nil)
+	srv.BackfillDemoConnectors(context.Background())
+	require.NoError(t, srv.DB().Pool.QueryRow(context.Background(),
+		`SELECT COUNT(*) FROM connectors WHERE org_id = $1 AND is_demo`, orgID).Scan(&seeded))
+	require.Equal(t, 1, seeded)
 }
 
 func TestOrgJoinWithInviteToken(t *testing.T) {

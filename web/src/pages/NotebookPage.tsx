@@ -19,6 +19,9 @@ import { createFlashQueue, isAgentOrigin, resolveAgentAwareFlash, type FlashQueu
 import { clearDirtyForSyncedCells, mergeServerCell, saveDelayFor } from '../utils/mergeCells'
 import { useNotebookKeyboardShortcuts } from '../hooks/useNotebookKeyboardShortcuts'
 import { ConnectorSelector } from '../components/ConnectorSelector'
+import { TOUR_ANCHOR } from '../onboarding/anchors'
+import { emitTourEvent } from '../onboarding/events'
+import { useTourAutoStart } from '../onboarding/useTourAutoStart'
 
 // Panels that only appear on demand: load them when opened instead of with
 // the notebook page.
@@ -65,12 +68,23 @@ function fmtTime(date: Date): string {
   return date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
-function AddCellBar({ onAddCode, onAddText }: { onAddCode: () => void; onAddText: () => void }) {
+function AddCellBar({ onAddCode, onAddText, tourAnchor }: {
+  onAddCode: () => void
+  onAddText: () => void
+  /** Marks the + Code button as the notebook tour's add-cell anchor. */
+  tourAnchor?: boolean
+}) {
   return (
     <div className="aether-add-cell-bar" style={addBarStyles.bar}>
       <div style={addBarStyles.line} />
       <div className="aether-add-cell-actions" style={addBarStyles.buttons}>
-        <button style={addBarStyles.btn} onClick={onAddCode}>+ Code</button>
+        <button
+          style={addBarStyles.btn}
+          data-tour={tourAnchor ? TOUR_ANCHOR.notebook.addCell : undefined}
+          onClick={onAddCode}
+        >
+          + Code
+        </button>
         <button style={addBarStyles.btn} onClick={onAddText}>+ Text</button>
       </div>
       <div style={addBarStyles.line} />
@@ -740,6 +754,8 @@ export function NotebookPage() {
         autoFocusCellRef.current = false
         setFocusedCellId(cell.id)
       }
+      // The tour's step asks for a code cell, so a text cell must not advance it.
+      if (cell.type === 'code') emitTourEvent('cell.added')
     },
     onError: (err: Error) => setMutationError(err.message),
   })
@@ -1085,6 +1101,7 @@ export function NotebookPage() {
           return next
         })
         setCellRunAt((prev) => ({ ...prev, [cellId]: new Date() }))
+        emitTourEvent('cell.run')
         return true
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Execution failed'
@@ -1277,6 +1294,17 @@ export function NotebookPage() {
 
   const runningCount = runningCells.size
   const schemaConnectorId = notebookConnectorId || null
+
+  // The notebook tour starts on any notebook entry once its cells are on
+  // screen, not only through the first-run redirect. The provider gates the
+  // decision (unseen or resumable, kill switch, no active tour); `activeRef`
+  // there makes the redirect's force start and this hook idempotent together.
+  useTourAutoStart('notebook', !isLoading && localCells.length > 0)
+
+  // The notebook tour's add-cell anchor sits after the first code cell, so
+  // "add a cell" inserts beside the example instead of above the intro (which
+  // would leave an empty cell shadowing steps 2 and 3 on a replay).
+  const firstCodeCellIndex = localCells.findIndex((cell) => cell.type === 'code')
   const userEmail = localStorage.getItem('aether_user_email') ?? ''
   const [collab, setCollab] = useState<NotebookCollab | null>(null)
   useEffect(() => {
@@ -1415,13 +1443,15 @@ export function NotebookPage() {
       {/* Toolbar */}
       <div className="nbt">
         <div className="nbt-left">
-          <ConnectorSelector
-            style={styles.connectorSelect}
-            value={notebookConnectorId || null}
-            onChange={applyNotebookConnector}
-            placeholder="Select a connector"
-            allowClear
-          />
+          <span data-tour={TOUR_ANCHOR.notebook.connector} style={{ display: 'inline-flex' }}>
+            <ConnectorSelector
+              style={styles.connectorSelect}
+              value={notebookConnectorId || null}
+              onChange={applyNotebookConnector}
+              placeholder="Select a connector"
+              allowClear
+            />
+          </span>
           <div className="nbt-run">
             {/* Run All — standalone */}
             <button type="button" style={styles.runAllBtn} onClick={runAll} disabled={runningCount > 0}>
@@ -1536,6 +1566,7 @@ export function NotebookPage() {
           </div>
           {/* Share dropdown */}
           <div
+            data-tour={TOUR_ANCHOR.notebook.share}
             style={{ position: 'relative' }}
             onKeyDown={(e) => {
               if (e.key === 'Escape' && shareOpen) {
@@ -1672,6 +1703,7 @@ export function NotebookPage() {
               <div style={styles.cells}>
                 {!readOnly && (
                   <AddCellBar
+                    tourAnchor={firstCodeCellIndex === -1}
                     onAddCode={() => {
                       const first = localCells[0]
                       createCell.mutate({ type: 'code', position: first ? first.position : 0 })
@@ -1686,7 +1718,7 @@ export function NotebookPage() {
                   <SortableContext items={localCells.map(c => c.id)} strategy={verticalListSortingStrategy}>
                     {localCells.map((cell, i) => (
                       <SortableCellWrapper key={cell.id} id={cell.id}>
-                        <div data-cell-id={cell.id}>
+                        <div data-cell-id={cell.id} data-tour={i === 0 ? TOUR_ANCHOR.notebook.firstCell : undefined}>
                           {cell.type === 'code' && cell.parameters && cell.parameters.length > 0 && (
                             <div style={styles.cellParams}>
                               <span style={styles.cellParamsLabel}>Cell params:</span>
@@ -1740,6 +1772,7 @@ export function NotebookPage() {
                           />
                           {!readOnly && (
                             <AddCellBar
+                              tourAnchor={i === firstCodeCellIndex}
                               onAddCode={() => createCell.mutate({ type: 'code', position: cell.position + 1 })}
                               onAddText={() => createCell.mutate({ type: 'text', position: cell.position + 1 })}
                             />

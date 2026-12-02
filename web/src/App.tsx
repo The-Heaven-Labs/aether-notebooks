@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-route
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useAuth, useAuthProvider, AuthContext } from './hooks/useAuth'
 import { LoadingPage } from './components/LoadingPage'
+import { TourProvider } from './onboarding/TourProvider'
 import './styles/theme.css'
 
 // Route-level code splitting: each page loads on first visit instead of
@@ -56,8 +57,12 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 }
 
 function AppRoutes() {
-  return (
-    <Suspense fallback={<LoadingPage />}>
+  // One provider for the whole authenticated tree. It must sit above the
+  // routes: pages call `useTourAutoStart` in their own render, and a tour has
+  // to survive navigation (Dashboards teaches the list, then the editor). A
+  // per-route provider would remount on every navigation and drop the tour.
+  const { isAuthenticated } = useAuth()
+  const routes = (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/oauth/authorize" element={<OAuthConsentPage />} />
@@ -169,6 +174,10 @@ function AppRoutes() {
       <Route path="/notebooks/:id/present" element={<PresentationPage />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+  )
+  return (
+    <Suspense fallback={<LoadingPage />}>
+      {isAuthenticated ? <TourProvider>{routes}</TourProvider> : routes}
     </Suspense>
   )
 }

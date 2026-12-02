@@ -1,5 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
-import { registerAndOnboard, login } from './helpers'
+import { disableOnboarding, registerAndOnboard, login } from './helpers'
 import {
   BASE_URL,
   PASSWORD,
@@ -211,6 +211,7 @@ test.describe('Agent session sharing', () => {
 
     const recipientContext = await browser.newContext({ baseURL: BASE_URL })
     const recipientPage = await recipientContext.newPage()
+    await disableOnboarding(recipientPage)
     try {
       await login(recipientPage, recipientEmail, PASSWORD)
       await openAgentHistory(recipientPage, fx.agentName)
@@ -273,6 +274,7 @@ test.describe('Agent session sharing', () => {
 
     const recipientContext = await browser.newContext({ baseURL: BASE_URL })
     const recipientPage = await recipientContext.newPage()
+    await disableOnboarding(recipientPage)
     try {
       await login(recipientPage, recipientEmail, PASSWORD)
       await recipientPage.goto(`/notebooks/${fx.notebookId}`)

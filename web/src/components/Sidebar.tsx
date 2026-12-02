@@ -5,6 +5,7 @@ import { Home, LayoutDashboard, Database, Warehouse, Users, UserCircle, Clipboar
 import { api } from '../api/client'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useAuth } from '../hooks/useAuth'
+import { TOUR_ANCHOR } from '../onboarding/anchors'
 import type { Connector } from '../types'
 
 const ALL_NAV_ITEMS = [
@@ -109,6 +110,7 @@ export function Sidebar() {
             to={to === '/' && homeFolderId ? { pathname: '/', search: `?folder=${homeFolderId}` } : to}
             end={to === '/'}
             title={desc}
+            data-tour={to === '/' ? TOUR_ANCHOR.files.sidebar : undefined}
             style={({ isActive }) => itemStyle(isActive)}
           >
             {({ isActive }) => (

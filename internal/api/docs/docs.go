@@ -7766,6 +7766,109 @@ const docTemplate = `{
                 }
             }
         },
+        "/onboarding": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns the caller's tour progress. Absent keys mean \"not started\".",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "onboarding"
+                ],
+                "summary": "Get onboarding progress",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    }
+                }
+            },
+            "patch": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Merges one tour transition and/or the checklist dismissal into the caller's document.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "onboarding"
+                ],
+                "summary": "Update onboarding progress",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/onboarding/starter-notebook": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Idempotently creates the caller's first-run notebook (sample data, three cells) and returns its id.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "onboarding"
+                ],
+                "summary": "Ensure the starter notebook exists",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/org/attachments": {
             "post": {
                 "security": [
@@ -10711,6 +10814,49 @@ const docTemplate = `{
                 }
             }
         },
+        "/warehouses/{id}/test": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Run a non-mutating end-to-end check of the warehouse's ClickHouse provisioner: connect, create a throwaway user, grant the mode's read bundle on up to three catalog tables, verify the grants are visible, drop the user, and verify no identity or grant remains.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "warehouses"
+                ],
+                "summary": "Test a warehouse provisioner",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Warehouse ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/warehouses/{id}/validation": {
             "get": {
                 "security": [
@@ -11132,6 +11278,10 @@ const docTemplate = `{
                 "can_edit": {
                     "type": "boolean"
                 },
+                "cell_id": {
+                    "description": "CellID is the matched cell for a notebook content hit, so the client can\ndeep-link to /notebooks/{id}#cell-{cellId}. Absent for every other case\n(favorites, title-only hits, dashboard widget hits).",
+                    "type": "string"
+                },
                 "folder_id": {
                     "type": "string"
                 },
@@ -11433,6 +11583,9 @@ const docTemplate = `{
                 "org_id": {
                     "type": "string"
                 },
+                "reasoning_effort": {
+                    "type": "string"
+                },
                 "skill_ids": {
                     "type": "array",
                     "items": {
@@ -11573,6 +11726,10 @@ const docTemplate = `{
                 "is_default": {
                     "type": "boolean"
                 },
+                "is_demo": {
+                    "description": "IsDemo marks the org's built-in sample connector (type \"demo\"). It is\nhidden from management surfaces, pickers, search, and trash; the tour\nlayer and the starter notebook reach it deliberately.",
+                    "type": "boolean"
+                },
                 "last_error": {
                     "type": "string"
                 },
@@ -11624,13 +11781,15 @@ const docTemplate = `{
                 "postgres",
                 "clickhouse",
                 "opensearch",
-                "databricks"
+                "databricks",
+                "demo"
             ],
             "x-enum-varnames": [
                 "ConnectorPostgres",
                 "ConnectorClickHouse",
                 "ConnectorOpenSearch",
-                "ConnectorDatabricks"
+                "ConnectorDatabricks",
+                "ConnectorDemo"
             ]
         },
         "models.Dashboard": {

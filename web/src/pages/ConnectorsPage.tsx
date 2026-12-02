@@ -14,7 +14,10 @@ import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Modal } from '../components/Modal'
 import { FormModal } from '../components/FormModal'
 import { RowAction, RowActionsBreak, RowActionsCell, RowActionsHeader } from '../components/RowActions'
+import { DemoConnectorCard } from '../components/DemoConnectorCard'
 import { useAuth } from '../hooks/useAuth'
+import { TOUR_ANCHOR } from '../onboarding/anchors'
+import { useTourAutoStart } from '../onboarding/useTourAutoStart'
 import { useWarehouseTablePermissions } from '../hooks/useWarehouseTablePermissions'
 import { listWarehouses, setConnectorWarehouse } from '../api/warehouses'
 import { formatRelativeTime } from '../utils/formatRelativeTime'
@@ -422,6 +425,14 @@ export function ConnectorsPage() {
     queryFn: () => api.get<Connector[]>('/api/v1/connectors'),
   })
 
+  // The built-in sample dataset is not a managed connector: it has no
+  // edit/delete/permissions surface and is never a peer of real data in the
+  // list. It reaches users through the footer card, Guides, and the starter
+  // notebook instead.
+  const realConnectors = connectors.filter(c => !c.is_demo)
+
+  useTourAutoStart('connectors', !isLoading)
+
   const { data: warehouses = [] } = useQuery({
     queryKey: ['warehouses'],
     queryFn: listWarehouses,
@@ -547,9 +558,11 @@ export function ConnectorsPage() {
   return (
     <AppShell>
       <div style={styles.body}>
-        <SectionHeader title="Connectors" subtitle={connectors.length > 0 ? `${connectors.length} connector${connectors.length !== 1 ? 's' : ''}` : ''}>
-          <button type="button" style={styles.newBtn} onClick={() => setCreating(true)}>+ New Connector</button>
-        </SectionHeader>
+        <div data-tour={TOUR_ANCHOR.connectors.list}>
+          <SectionHeader title="Connectors" subtitle={realConnectors.length > 0 ? `${realConnectors.length} connector${realConnectors.length !== 1 ? 's' : ''}` : ''}>
+            <button type="button" data-tour={TOUR_ANCHOR.connectors.create} style={styles.newBtn} onClick={() => setCreating(true)}>+ New Connector</button>
+          </SectionHeader>
+        </div>
         <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: -16, marginBottom: 24 }}>
           Connect to your databases (PostgreSQL, ClickHouse, OpenSearch, Databricks) to query data from notebooks.
         </p>
@@ -749,7 +762,7 @@ export function ConnectorsPage() {
 
         {deleteError && <p style={{ color: 'var(--error)', fontSize: 12 }}>{deleteError}</p>}
         {linkError && !linkTarget && <p style={{ color: 'var(--error)', fontSize: 12 }}>{linkError}</p>}
-        {connectors.length === 0 && !isLoading ? (
+        {realConnectors.length === 0 && !isLoading ? (
           <EmptyState
             icon={<Database size={28} />}
             title="No connectors yet"
@@ -761,10 +774,10 @@ export function ConnectorsPage() {
             headers={['Name', 'Type', 'Host', 'Database', 'Access', 'Status', <RowActionsHeader />]}
             headerClassNames={[undefined, undefined, undefined, undefined, undefined, undefined, 'row-actions-header']}
           >
-            {connectors.map((c) => {
+            {realConnectors.map((c, i) => {
               const health = connectorHealth(c)
               return (
-                <tr key={c.id} style={rowStyle} className="favorite-host">
+                <tr key={c.id} style={rowStyle} className="favorite-host" data-tour={i === 0 ? TOUR_ANCHOR.connectors.actions : undefined}>
                   <td style={cellStyle}>
                     <strong>{c.name}</strong>
                     {c.is_default && (
@@ -880,6 +893,9 @@ export function ConnectorsPage() {
             })}
           </StyledTable>
         )}
+        <div data-tour={TOUR_ANCHOR.connectors.sample}>
+          <DemoConnectorCard />
+        </div>
         {permissionsTarget && (
           <PermissionsPanel
             resourceType="connector"

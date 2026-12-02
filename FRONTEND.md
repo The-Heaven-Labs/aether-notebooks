@@ -1402,3 +1402,14 @@ Ask the user to describe:
 - Font sizes (in pixels)
 - Hover/active states (if not obvious)
 - Layout changes (flexbox, grid, positioning)
+
+## Onboarding & Guides
+
+Tour anchors are `data-tour` attributes drawn from `web/src/onboarding/anchors.ts` (`TOUR_ANCHOR`). Components import the constant and tour definitions reference the same one, so a rename breaks compilation instead of silently disabling a step. A step whose anchor is missing — or not rendered yet — becomes a centered card; `TourOverlay` re-resolves late anchors with a `MutationObserver` and re-measures them with a `ResizeObserver`. Hover-only affordances inside the active anchor are forced visible via `[data-tour-active]`, so a step never spotlights an invisible control.
+
+Progress lives in `users.onboarding` (GET/PATCH `/api/v1/onboarding`). Auto-start requires: unseen, not `legacy`, no active tour, no pending write, and `localStorage['aether:onboarding:disabled']` unset — the kill switch used by E2E fixtures and support. Auto-start goes through `useTours().tryAutoStart`, which refetches before deciding, so a stale cached `unseen` can never rewrite a durable skip. Every tour is replayable from Guides in the top bar; the first-run notebook is created by `POST /api/v1/onboarding/starter-notebook` and reached with `?tour=first-notebook`.
+
+`TourProvider` is mounted above the routes (inside `ProtectedRoute`'s provider wrapper) so page-level `useTourAutoStart` works and a tour survives navigation; `TourHost` lives in `AppShell` and never mounts on the bare App surface.
+
+Full per-step validation (anchors, cutouts, motion, reduced motion, a print per step):
+`ONBOARDING_VALIDATION=1 npx playwright test onboarding-validation.spec.ts --workers=1` (opt-in; skipped in CI).

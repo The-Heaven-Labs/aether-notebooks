@@ -1109,16 +1109,24 @@ func (s *Server) handleSetConnectorWarehouse(w http.ResponseWriter, r *http.Requ
 
 	var oldWarehouseID *uuid.UUID
 	var connType string
+	var isDemo bool
 	err = tx.QueryRow(ctx, `
-		SELECT warehouse_id, type FROM connectors
+		SELECT warehouse_id, type, is_demo FROM connectors
 		WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR UPDATE`,
-		connUUID.String(), claims.OrgID).Scan(&oldWarehouseID, &connType)
+		connUUID.String(), claims.OrgID).Scan(&oldWarehouseID, &connType, &isDemo)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "connector not found")
 		return
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	// The built-in sample connector is reserved: it is never managed, so it can
+	// never be linked to a warehouse (the check runs before the type guard so
+	// the demo gets its own message instead of the ClickHouse one).
+	if isDemo {
+		writeError(w, http.StatusBadRequest, "the sample connector cannot be edited")
 		return
 	}
 	if newWarehouseID != nil && connType != "clickhouse" {

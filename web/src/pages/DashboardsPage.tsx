@@ -13,6 +13,7 @@ import { FormModal } from '../components/FormModal'
 import { RowAction } from '../components/RowActions'
 import { Bookmark, LayoutGrid, List, LayoutDashboard, Pencil, Trash2 } from 'lucide-react'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { TOUR_ANCHOR } from '../onboarding/anchors'
 
 const fmtDate = (d: string) => {
   const date = new Date(d)
@@ -58,6 +59,7 @@ export function DashboardsPage() {
     queryKey: ['dashboards'],
     queryFn: () => api.get<Dashboard[]>('/api/v1/dashboards'),
   })
+
   const {
     ids: favoriteIds,
     isLoading: favoritesLoading,
@@ -114,24 +116,26 @@ export function DashboardsPage() {
   return (
     <AppShell>
       <div style={styles.body}>
-        <SectionHeader title="Dashboards" subtitle={subtitle}>
-          <span style={styles.headerActions}>
-            <button
-              type="button"
-              style={{ ...styles.chip, ...(favoritesOnly ? styles.chipActive : {}) }}
-              aria-pressed={favoritesOnly}
-              title={favoritesOnly ? 'Show all dashboards' : 'Show only favorites'}
-              onClick={toggleFavorites}
-            >
-              <Bookmark size={12} fill={favoritesOnly ? 'currentColor' : 'none'} aria-hidden="true" />
-              Favorites
-            </button>
-            <button type="button" style={styles.layoutBtn} onClick={toggleLayout} title={layout === 'list' ? 'Switch to grid view' : 'Switch to list view'} aria-label={layout === 'list' ? 'Switch to grid view' : 'Switch to list view'}>
-              {layout === 'list' ? <LayoutGrid size={14} /> : <List size={14} />}
-            </button>
-            <button type="button" style={styles.newBtn} onClick={() => setCreating(true)}>+ New Dashboard</button>
-          </span>
-        </SectionHeader>
+        <div data-tour={TOUR_ANCHOR.dashboards.list}>
+          <SectionHeader title="Dashboards" subtitle={subtitle}>
+            <span style={styles.headerActions}>
+              <button
+                type="button"
+                style={{ ...styles.chip, ...(favoritesOnly ? styles.chipActive : {}) }}
+                aria-pressed={favoritesOnly}
+                title={favoritesOnly ? 'Show all dashboards' : 'Show only favorites'}
+                onClick={toggleFavorites}
+              >
+                <Bookmark size={12} fill={favoritesOnly ? 'currentColor' : 'none'} aria-hidden="true" />
+                Favorites
+              </button>
+              <button type="button" style={styles.layoutBtn} onClick={toggleLayout} title={layout === 'list' ? 'Switch to grid view' : 'Switch to list view'} aria-label={layout === 'list' ? 'Switch to grid view' : 'Switch to list view'}>
+                {layout === 'list' ? <LayoutGrid size={14} /> : <List size={14} />}
+              </button>
+              <button type="button" data-tour={TOUR_ANCHOR.dashboards.create} style={styles.newBtn} onClick={() => setCreating(true)}>+ New Dashboard</button>
+            </span>
+          </SectionHeader>
+        </div>
         <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: -16, marginBottom: 24 }}>
           Build real-time visual dashboards from your notebook query results.
         </p>

@@ -32,7 +32,7 @@ func (s *Server) handleGetRecent(w http.ResponseWriter, r *http.Request) {
 		FROM dashboards WHERE org_id = $1 AND deleted_at IS NULL
 		UNION ALL
 		SELECT id::text, 'connector', name, updated_at
-		FROM connectors WHERE org_id = $1 AND deleted_at IS NULL
+		FROM connectors WHERE org_id = $1 AND deleted_at IS NULL AND is_demo = false
 		ORDER BY updated_at DESC
 		LIMIT 20
 	`, claims.OrgID)

@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test'
 import type { APIRequestContext, Browser, BrowserContext, Page } from '@playwright/test'
 
+import { disableOnboarding } from './helpers'
+
 /**
  * Two-context live dashboard collaboration (plan Task 24).
  *
@@ -80,7 +82,9 @@ async function openSession(browser: Browser, session: Session): Promise<{ page: 
     },
     { token: session.token, email: session.email, name: session.name, relayUrl: RELAY_URL },
   )
-  return { page: await context.newPage() }
+  const page = await context.newPage()
+  await disableOnboarding(page)
+  return { page }
 }
 
 /**

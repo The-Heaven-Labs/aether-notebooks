@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test'
 import type { APIRequestContext, Browser, Page } from '@playwright/test'
 
+import { disableOnboarding } from './helpers'
+
 /**
  * Regression for issue #317: code-cell content disappearing after the autosave
  * debounce. The database keeps the text (a refresh restores it), but an
@@ -42,7 +44,9 @@ async function openSession(browser: Browser, session: Session): Promise<Page> {
     },
     { ...session, relayUrl: RELAY_URL },
   )
-  return context.newPage()
+  const page = await context.newPage()
+  await disableOnboarding(page)
+  return page
 }
 
 test.describe('cell source stability', () => {

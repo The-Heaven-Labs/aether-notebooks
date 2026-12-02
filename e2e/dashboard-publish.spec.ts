@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import type { APIRequestContext, Browser, BrowserContext, Page } from '@playwright/test'
-import { registerAndOnboard } from './helpers'
+import { disableOnboarding, registerAndOnboard } from './helpers'
 import { joinViaInvite, listMembers, registerViaApi } from './agent-session-helpers'
 
 /**
@@ -201,7 +201,9 @@ async function openViewer(browser: Browser, viewer: { token: string; email: stri
     localStorage.setItem('aether_token', cfg.token)
     localStorage.setItem('aether_user_email', cfg.email)
   }, viewer)
-  return context.newPage()
+  const page = await context.newPage()
+  await disableOnboarding(page)
+  return page
 }
 
 /** Assigns a widget to a chapter through its config drawer's Placement select. */

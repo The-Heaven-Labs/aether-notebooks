@@ -16,6 +16,10 @@ import { SessionHistory } from './SessionHistory'
 import { SlashCommandPicker } from './SlashCommandPicker'
 import { TaskList } from './TaskList'
 import { useSessionSharing } from '../hooks/useSessionSharing'
+import { TOUR_ANCHOR } from '../onboarding/anchors'
+import { emitTourEvent } from '../onboarding/events'
+import { useTourAutoStart } from '../onboarding/useTourAutoStart'
+import { useTours } from '../onboarding/TourProvider'
 
 export { CompactionDivider } from './AgentChatTranscript'
 
@@ -636,6 +640,25 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
       .catch(() => {})
   }, [])
 
+  // The Agents tour only makes sense once the org has an agent to select.
+  useTourAutoStart('agents', agents.length > 0)
+  const { active: activeTour } = useTours()
+
+  // Typing `/` opens the command picker; the Agents tour advances on it.
+  useEffect(() => {
+    if (showSlashPicker) emitTourEvent('slash.opened')
+  }, [showSlashPicker])
+
+  // Step 5 (index 4) explains the session controls, not the composer. The
+  // skills step advanced as soon as the picker opened, so clear the draft and
+  // close it there — otherwise the picker floats over the controls the next
+  // step points at.
+  useEffect(() => {
+    if (activeTour?.id !== 'agents' || activeTour.index !== 4) return
+    setShowSlashPicker(false)
+    setInput('')
+  }, [activeTour])
+
   const MODEL_CONFIG_KEY = 'aether:lastModelConfigId'
   const REASONING_EFFORT_KEY = 'aether:lastReasoningEffort'
 
@@ -1119,6 +1142,7 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
       setContextWindow(res.context_window ?? 0)
       connectWebSocket(res.session_id, { seedUsage: false })
       onSessionChange?.(res.session_id)
+      emitTourEvent('session.created')
     } catch {
       if (reqId !== sessionReqIdRef.current) return
       setError('Failed to start session')
@@ -1579,6 +1603,7 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
                 className="agent-select"
                 style={styles.select}
                 value=""
+                data-tour={TOUR_ANCHOR.agents.selector}
                 onChange={(e) => {
                   const agent = agents.find((a) => a.id === e.target.value)
                   if (agent) startSession(agent)
@@ -1597,7 +1622,7 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
         </div>
       ) : (
         <>
-          <div style={styles.agentInfo}>
+          <div style={styles.agentInfo} data-tour={TOUR_ANCHOR.agents.controls}>
             {reasoningEffortOpts.length > 0 && (
               <select
                 className="agent-select"
@@ -1663,30 +1688,32 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
             >
               Change
             </button>
-            {_sessionId && (
+            <div data-tour={TOUR_ANCHOR.agents.sessionActions} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              {_sessionId && (
+                <button
+                  style={styles.historyBtn}
+                  onClick={() => { if (_sessionId) void sessionSharing.open(_sessionId) }}
+                  title="Share this session"
+                >
+                  <Share2 size={14} />
+                </button>
+              )}
               <button
                 style={styles.historyBtn}
-                onClick={() => { if (_sessionId) void sessionSharing.open(_sessionId) }}
-                title="Share this session"
+                onClick={() => setShowHistory(true)}
+                title="View chat history"
               >
-                <Share2 size={14} />
+                <History size={14} />
               </button>
-            )}
-            <button
-              style={styles.historyBtn}
-              onClick={() => setShowHistory(true)}
-              title="View chat history"
-            >
-              <History size={14} />
-            </button>
-            <button
-              style={styles.historyBtn}
-              onClick={copyAsMarkdown}
-              title="Copy conversation as markdown"
-              disabled={messages.length === 0}
-            >
-              {copied ? <Check size={14} style={{ color: 'var(--success, #10b981)' }} /> : <Copy size={14} />}
-            </button>
+              <button
+                style={styles.historyBtn}
+                onClick={copyAsMarkdown}
+                title="Copy conversation as markdown"
+                disabled={messages.length === 0}
+              >
+                {copied ? <Check size={14} style={{ color: 'var(--success, #10b981)' }} /> : <Copy size={14} />}
+              </button>
+            </div>
             <TokenUsageMeter
               totalTokens={totalTokens}
               sessionUsage={sessionUsage}
@@ -1777,6 +1804,7 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
               ref={inputRef}
               style={styles.input}
               value={input}
+              data-tour={TOUR_ANCHOR.agents.composer}
               onChange={(e) => {
                 const val = e.target.value
                 setInput(val)

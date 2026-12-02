@@ -400,6 +400,25 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
+			// Ensure the org-wide Everyone group exists and includes the new
+			// member. This covers both branches above, including a subdomain
+			// join into an org created before the group was seeded. These stay
+			// inside the transaction: they are core org structure.
+			if _, txErr = tx.Exec(ctx,
+				`INSERT INTO groups (org_id, name, source) VALUES ($1, 'Everyone', 'system')
+				 ON CONFLICT (org_id, name) DO NOTHING`, orgID); txErr != nil {
+				writeError(w, http.StatusInternalServerError, "failed to create Everyone group")
+				return
+			}
+			if _, txErr = tx.Exec(ctx,
+				`INSERT INTO group_members (group_id, user_id, source)
+				 SELECT g.id, $1, 'system' FROM groups g
+				  WHERE g.org_id = $2 AND g.name = 'Everyone'
+				 ON CONFLICT (group_id, user_id) DO NOTHING`, userID, orgID); txErr != nil {
+				writeError(w, http.StatusInternalServerError, "failed to add user to Everyone group")
+				return
+			}
+
 			// Materialize memberships pre-provisioned for this email.
 			s.applyPendingGroups(ctx, tx, orgID, userID, claims.Email)
 			s.applyPendingAccess(ctx, tx, orgID, userID, claims.Email)
@@ -407,6 +426,13 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			if txErr = tx.Commit(ctx); txErr != nil {
 				writeError(w, http.StatusInternalServerError, "failed to commit")
 				return
+			}
+			// The sample connector is a convenience, not core org structure: a
+			// failure here must not fail provisioning. Seeding on the pool after
+			// commit keeps a seed error from aborting the user's transaction;
+			// the startup backfill and starter-notebook path heal later.
+			if _, seedErr := s.ensureDemoConnector(ctx, s.db.Pool, orgID); seedErr != nil {
+				slog.Warn("seed demo connector for OIDC org", "org_id", orgID, "error", seedErr)
 			}
 			// Cover the new memberships (including any just materialized
 			// pending groups) once the join transaction has committed.

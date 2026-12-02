@@ -395,14 +395,20 @@ func folderSectionLimit(r *http.Request) (int, bool) {
 // (uuid text order equals uuid order) and stable for offset paging.
 // table/orderBy are compile-time constants at every call site.
 func (s *Server) folderSectionIDs(ctx context.Context, table, orderBy, orgID string, folderID *string) ([]string, error) {
+	// The built-in sample connector is never a management-surface item: it has
+	// no folder and must not appear in the root connectors section.
+	demoFilter := ""
+	if table == "connectors" {
+		demoFilter = " AND is_demo = false"
+	}
 	query := fmt.Sprintf(`SELECT id::text FROM %s
-		 WHERE org_id = $1 AND folder_id IS NULL AND deleted_at IS NULL
-		 ORDER BY %s`, table, orderBy)
+		 WHERE org_id = $1 AND folder_id IS NULL AND deleted_at IS NULL%s
+		 ORDER BY %s`, table, demoFilter, orderBy)
 	args := []any{orgID}
 	if folderID != nil {
 		query = fmt.Sprintf(`SELECT id::text FROM %s
-		 WHERE org_id = $1 AND folder_id = $2 AND deleted_at IS NULL
-		 ORDER BY %s`, table, orderBy)
+		 WHERE org_id = $1 AND folder_id = $2 AND deleted_at IS NULL%s
+		 ORDER BY %s`, table, demoFilter, orderBy)
 		args = append(args, *folderID)
 	}
 	rows, err := s.db.Pool.Query(ctx, query, args...)

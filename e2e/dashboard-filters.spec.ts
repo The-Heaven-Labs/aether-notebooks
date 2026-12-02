@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import type { APIRequestContext, Page } from '@playwright/test'
-import { registerAndOnboard } from './helpers'
+import { disableOnboarding, registerAndOnboard } from './helpers'
 
 /**
  * Requires a running dev stack (API + Postgres) and the Vite dev server on
@@ -97,6 +97,7 @@ test.describe('Dashboard variables and live queries', () => {
 
     const ctx = await browser.newContext()
     const pub = await ctx.newPage()
+    await disableOnboarding(pub)
     await pub.goto(`/public/dashboards/${token}`)
     await expect(pub.locator('#dash-var-region')).toBeVisible()
     await expect(pub.locator('td[data-row="0"][data-col="0"]')).toHaveText('EMEA')
@@ -118,6 +119,7 @@ test.describe('Dashboard variables and live queries', () => {
 
     const ctx = await browser.newContext()
     const pub = await ctx.newPage()
+    await disableOnboarding(pub)
     await pub.goto(`/public/dashboards/${token}`)
     await expect(pub.getByText('No widgets in this dashboard')).toBeVisible()
     await expect(pub.locator('#dash-var-region')).toHaveCount(0)

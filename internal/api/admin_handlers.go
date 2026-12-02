@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -306,6 +307,10 @@ func (s *Server) handleAdminCreateOrg(w http.ResponseWriter, r *http.Request) {
 		 SELECT g.id, $1 FROM groups g WHERE g.org_id = $2 AND g.name = 'Everyone'
 		 ON CONFLICT (group_id, user_id) DO NOTHING`, claims.UserID, orgID,
 	)
+
+	if _, err := s.ensureDemoConnector(r.Context(), s.db.Pool, orgID); err != nil {
+		slog.Warn("demo connector seed failed", "org_id", orgID, "error", err)
+	}
 
 	agent.SeedBuiltinTools(r.Context(), s.db.Pool, orgID)
 
