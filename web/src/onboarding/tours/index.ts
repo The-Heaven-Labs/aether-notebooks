@@ -1,4 +1,5 @@
 import type { TourDefinition } from '../types'
+import { agentsTour } from './agents'
 import { connectorsTour } from './connectors'
 import { dashboardsTour } from './dashboards'
 import { filesTour } from './files'
@@ -15,4 +16,5 @@ export const TOURS: TourDefinition[] = [
   connectorsTour,
   dashboardsTour,
   sharingTour,
+  agentsTour,
 ]
