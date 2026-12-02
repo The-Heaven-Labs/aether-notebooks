@@ -383,7 +383,11 @@ func (s *Server) handlePatchOnboarding(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load onboarding")
 		return
 	}
-	doc := normalizeOnboarding(raw)
+	doc, err := decodeOnboarding(raw)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load onboarding")
+		return
+	}
 	if req.Tour != nil {
 		tour := doc.Tours[*req.Tour]
 		if req.Status != nil {
@@ -1336,6 +1340,15 @@ func (s *Server) handleCreateStarterNotebook(w http.ResponseWriter, r *http.Requ
 	claims := ClaimsFromContext(r.Context())
 	ctx := r.Context()
 
+	// Seed outside the user-row transaction: a failed statement would abort the
+	// transaction and make the later commit fail, turning the optional sample
+	// dataset into a hard blocker for creating the starter notebook.
+	demoID, err := s.ensureDemoConnector(ctx, s.db.Pool, claims.OrgID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to prepare sample data")
+		return
+	}
+
 	tx, err := s.db.Pool.Begin(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create starter notebook")
@@ -1349,7 +1362,11 @@ func (s *Server) handleCreateStarterNotebook(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusInternalServerError, "failed to create starter notebook")
 		return
 	}
-	doc := normalizeOnboarding(raw)
+	doc, err := decodeOnboarding(raw)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load onboarding")
+		return
+	}
 
 	if doc.StarterNotebookID != "" {
 		var trashed bool
@@ -1362,11 +1379,6 @@ func (s *Server) handleCreateStarterNotebook(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	demoID, err := s.ensureDemoConnector(ctx, tx, claims.OrgID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to prepare sample data")
-		return
-	}
 	homeID, err := folders.EnsureHome(ctx, tx, claims.OrgID, claims.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to resolve home folder")
