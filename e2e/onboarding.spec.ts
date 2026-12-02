@@ -1,6 +1,10 @@
 import { expect, test, type Page } from '@playwright/test'
 import { registerAndOnboard, tokenFromPage } from './helpers'
 
+// Opt out of the global kill switch in playwright.config.ts: these tests exist
+// to drive the first-run redirect and the tours.
+test.use({ storageState: { cookies: [], origins: [] } })
+
 /**
  * Reads the tour progress document through the same endpoint the UI uses, so
  * assertions observe the server's view rather than optimistic client state.

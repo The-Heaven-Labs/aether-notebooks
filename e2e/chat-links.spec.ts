@@ -98,12 +98,14 @@ test.describe('chat links', () => {
 
   test('a shared recipient opens the link read-only and sees live updates', async ({ browser, request }) => {
     const ownerPage = await browser.newPage()
+    await disableOnboarding(ownerPage)
     try {
       const { token, headers, sessionId } = await ownerWithSession(request, ownerPage)
       await sendWsMessage(sessionId, token, 'first message')
       const recipient = await shareWithNewRecipient(request, headers, sessionId)
 
       const recipientPage = await browser.newPage()
+      await disableOnboarding(recipientPage)
       try {
         await login(recipientPage, recipient.email, PASSWORD)
         await recipientPage.goto(`/chats/${sessionId}`)
@@ -124,6 +126,7 @@ test.describe('chat links', () => {
 
   test('a logged-out visitor returns to the chat link after login', async ({ browser, page, request }) => {
     const ownerPage = await browser.newPage()
+    await disableOnboarding(ownerPage)
     try {
       const { headers, sessionId } = await ownerWithSession(request, ownerPage)
       const recipient = await shareWithNewRecipient(request, headers, sessionId)
@@ -140,6 +143,7 @@ test.describe('chat links', () => {
 
   test('an unauthorized user sees no-access, and a bad id shows not-found', async ({ browser, page, request }) => {
     const ownerPage = await browser.newPage()
+    await disableOnboarding(ownerPage)
     try {
       const { sessionId } = await ownerWithSession(request, ownerPage)
 

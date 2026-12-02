@@ -14,6 +14,9 @@ mkdirSync(SHOTS, { recursive: true })
 
 test.skip(!process.env.ONBOARDING_VALIDATION, 'set ONBOARDING_VALIDATION=1 to run the full tour walk')
 
+// Opt out of the global kill switch: the walkthrough asserts the tours.
+test.use({ storageState: { cookies: [], origins: [] } })
+
 const NOTEBOOK_ID = process.env.ONBOARDING_VALIDATION_NOTEBOOK ?? ''
 
 interface StepView {
