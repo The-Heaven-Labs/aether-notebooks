@@ -18,9 +18,14 @@ type Connector struct {
 	WarehouseID    *string         `json:"warehouse_id,omitempty"`
 	TableAllowlist []string        `json:"table_allowlist,omitempty"`
 	TableDenylist  []string        `json:"table_denylist,omitempty"`
-	CreatedAt      time.Time       `json:"created_at"`
-	UpdatedAt      time.Time       `json:"updated_at"`
-	DeletedAt      *time.Time      `json:"deleted_at,omitempty"`
+	// IsDemo marks the org's built-in sample connector (type "demo"). It is
+	// hidden from management surfaces, pickers, search, and trash; the tour
+	// layer and the starter notebook reach it deliberately.
+	IsDemo bool `json:"is_demo,omitempty"`
+
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 
 	// Connector health timeline (D6): status is derived by comparing
 	// last_failure_at with last_success_at; last_error carries the most recent
@@ -37,6 +42,9 @@ const (
 	ConnectorClickHouse ConnectorType = "clickhouse"
 	ConnectorOpenSearch ConnectorType = "opensearch"
 	ConnectorDatabricks ConnectorType = "databricks"
+	// ConnectorDemo is the built-in sample dataset. It is seeded per org and
+	// cannot be created through the API.
+	ConnectorDemo ConnectorType = "demo"
 )
 
 type ConnectorConfig struct {
