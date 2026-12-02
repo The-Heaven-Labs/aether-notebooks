@@ -1,11 +1,32 @@
 import type { APIRequestContext, Page } from '@playwright/test'
 
 /**
+ * Sets the onboarding kill switch before the app boots, so a spec that is
+ * about something else never lands on the first-run starter notebook or
+ * starts a tour over the UI it is driving. Must run before the first
+ * `page.goto` (`addInitScript` applies to every navigation after it).
+ *
+ * Guides stay usable: the switch only suppresses auto-start, matching the
+ * provider's real behavior.
+ */
+export async function disableOnboarding(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    try {
+      localStorage.setItem('aether:onboarding:disabled', '1')
+    } catch {
+      // Storage can be unavailable in exotic contexts; onboarding then simply
+      // stays enabled and the spec's own waits decide.
+    }
+  })
+}
+
+/**
  * Two-step login: submit the email first, then the password. The login page
  * probes SSO providers for the email domain before showing the password form,
  * so the password field must not be filled before the email step completes.
  */
 export async function login(page: Page, email: string, password: string): Promise<void> {
+  await disableOnboarding(page)
   await page.goto('/login')
   await page.fill('input[type="email"]', email)
   await page.locator('input[type="email"]').press('Enter')
@@ -26,7 +47,11 @@ export async function registerAndOnboard(
   page: Page,
   suffix: string,
   name = `Test User ${suffix}`,
+  opts: { onboarding?: boolean } = {},
 ): Promise<{ email: string; name: string; orgName: string }> {
+  // Onboarding is off by default: most specs drive a specific feature and the
+  // first-run redirect/tour would overlay it. The onboarding spec opts in.
+  if (opts.onboarding !== true) await disableOnboarding(page)
   const ts = suffix ?? Date.now().toString()
   const email = `test-${ts}@example.com`
   const orgName = `Test Org ${ts}`
@@ -44,7 +69,14 @@ export async function registerAndOnboard(
   await page.click('text=Create a new organization')
   await page.fill('input[placeholder*="Acme"]', orgName)
   await page.click('button:has-text("Create organization")')
-  await page.waitForURL('/')
+  if (opts.onboarding === true) {
+    // The org page does a full reload to `/` and the first-run redirect then
+    // replaces it with the starter notebook, so either URL is the settled
+    // state here; waiting for `/` alone can resolve mid-redirect.
+    await page.waitForURL(/\/($|\?|notebooks\/)/, { timeout: 20_000 })
+  } else {
+    await page.waitForURL('/')
+  }
   return { email, name, orgName }
 }
 

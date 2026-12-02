@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { registerAndOnboard } from './helpers'
+import { disableOnboarding, registerAndOnboard } from './helpers'
 
 // End-to-end coverage for pre-provisioned group members: an admin stages a
 // membership by email before the person has an account, the membership is
@@ -83,6 +83,7 @@ test.describe('Pre-provisioned group members', () => {
     // The newcomer can open the shared notebook in the browser.
     const userContext = await browser.newContext()
     const userPage = await userContext.newPage()
+    await disableOnboarding(userPage)
     await userPage.goto('/login')
     await userPage.fill('input[type="email"]', newEmail)
     await userPage.click('button[type="submit"]')

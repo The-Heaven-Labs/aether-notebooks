@@ -1,9 +1,10 @@
 import { test, expect } from '@playwright/test'
-import { login, registerAndOnboard } from './helpers'
+import { disableOnboarding, login, registerAndOnboard } from './helpers'
 
 test.describe('Authentication', () => {
   test('register → onboarding → create org → land on home', async ({ page }) => {
     const ts = Date.now().toString()
+    await disableOnboarding(page)
     await page.goto('/login')
     await page.getByRole('button', { name: /create account/i }).click()
     await page.fill('input[placeholder*="Jane"]', `Test User ${ts}`)

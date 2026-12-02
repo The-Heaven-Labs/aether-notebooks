@@ -1,5 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
-import { registerAndOnboard, login } from './helpers'
+import { registerAndOnboard, login, disableOnboarding } from './helpers'
 import {
   BASE_URL,
   PASSWORD,
@@ -71,6 +71,7 @@ async function shareWithNewRecipient(
 // loginKeepingRedirect logs in without the shared helper's waitForURL('/'):
 // ProtectedRoute stores the deep link and LoginPage returns to it after auth.
 async function loginKeepingRedirect(page: Page, email: string, password: string, returnPath: string) {
+  await disableOnboarding(page)
   await page.goto('/login')
   await page.fill('input[type="email"]', email)
   await page.locator('input[type="email"]').press('Enter')

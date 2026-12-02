@@ -107,10 +107,13 @@ test.describe('Navigation', () => {
   })
 
   test('profile dropdown shows name and sign-out', async ({ page }) => {
-    const ts = Date.now().toString()
-    const { name } = await registerAndOnboard(page, ts, 'Nav Tester')
+    // Use the account registered for this test: visiting /login while already
+    // signed in redirects away (LoginPage), so a second registration in the
+    // same session cannot reach the register form.
+    const name = await page.evaluate(() => localStorage.getItem('aether_user_name'))
+    expect(name).toBeTruthy()
     await page.getByLabel('Profile menu').click()
-    await expect(page.getByText(name)).toBeVisible()
+    await expect(page.getByText(name!)).toBeVisible()
     await expect(page.getByRole('button', { name: /sign out/i })).toBeVisible()
   })
 
