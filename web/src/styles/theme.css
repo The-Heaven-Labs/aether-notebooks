@@ -1731,3 +1731,12 @@ input[type="color"] {
   text-decoration: none;
   border-radius: var(--radius-xs);
 }
+
+/* ── Onboarding tour overlay ─────────────────────────────────────────────── */
+/* Four flat rectangles leave a real hole around the anchor; the popover and
+   brackets opt back into pointer events over a `pointer-events: none` root. */
+.tour-scrim { background: var(--bg-overlay); }
+
+@media (prefers-reduced-motion: reduce) {
+  .tour-root, .tour-root * { transition: none !important; }
+}

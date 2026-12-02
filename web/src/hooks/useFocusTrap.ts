@@ -42,8 +42,11 @@ export function useFocusTrap(
       }
       const first = nodes[0]
       const last = nodes[nodes.length - 1]
-      const current = document.activeElement
-      if (!el.contains(current)) {
+      const current = document.activeElement as HTMLElement | null
+      // The container itself is focusable (tabIndex=-1) but is not in the
+      // focusable list, so treat it as the boundary: Tab enters at the first
+      // control, Shift+Tab wraps to the last.
+      if (!current || current === el || !el.contains(current) || !nodes.includes(current)) {
         e.preventDefault()
         ;(e.shiftKey ? last : first).focus()
         return
@@ -63,5 +66,5 @@ export function useFocusTrap(
       // Only restore when the dialog didn't hand focus to something newer.
       if (document.body.contains(previouslyFocused)) previouslyFocused?.focus?.()
     }
-  }, [ref, active])
+  }, [ref, active, initialFocus])
 }

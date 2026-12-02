@@ -1,0 +1,353 @@
+import { useState } from 'react'
+import { describe, expect, it, vi } from 'vitest'
+import { render, screen, act, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { TourOverlay } from './TourOverlay'
+import { emitTourEvent } from './events'
+import type { TourDefinition } from './types'
+
+const tour: TourDefinition = {
+  id: 'files',
+  label: 'Files',
+  steps: [
+    { id: 'a', title: 'Everything starts here', body: 'Files holds notebooks.', anchor: 'sidebar.files' },
+    { id: 'b', title: 'Create from here', body: 'New notebook, new dashboard.' },
+  ],
+}
+
+const baseProps = { tour, index: 0, onNext: vi.fn(), onBack: vi.fn(), onSkip: vi.fn() }
+
+/** A visible rect so the cutout resolves in jsdom (which reports 0x0). */
+function mockRect(el: Element, top = 100, left = 40, width = 200, height = 40) {
+  el.getBoundingClientRect = () => ({
+    top, left, width, height, right: left + width, bottom: top + height,
+    x: left, y: top, toJSON: () => ({}),
+  })
+}
+
+/** Appends an anchor; callers remove it in a `finally`. */
+function appendAnchor(name: string, top = 100, left = 40, width = 200, height = 40): HTMLElement {
+  const el = document.createElement('div')
+  el.setAttribute('data-tour', name)
+  mockRect(el, top, left, width, height)
+  document.body.appendChild(el)
+  return el
+}
+
+function stubMatchMedia(matches: boolean): () => void {
+  const original = window.matchMedia
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as unknown as typeof window.matchMedia
+  return () => { window.matchMedia = original }
+}
+
+/** jsdom reports no client rects, and the focus trap filters on them. */
+function stubClientRects(): () => void {
+  const original = Element.prototype.getClientRects
+  Element.prototype.getClientRects = function () {
+    return [{ width: 1, height: 1, top: 0, left: 0, right: 1, bottom: 1, x: 0, y: 0, toJSON: () => ({}) }] as unknown as DOMRectList
+  }
+  return () => { Element.prototype.getClientRects = original }
+}
+
+describe('TourOverlay', () => {
+  it('renders the step, progress label, and dialog semantics', () => {
+    render(<TourOverlay {...baseProps} />)
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toBeTruthy()
+    expect(dialog.getAttribute('aria-modal')).toBeNull()
+    expect(screen.getByText('Everything starts here')).toBeTruthy()
+    expect(screen.getByText('01 / 02 · FILES')).toBeTruthy()
+  })
+
+  it('skips from every step', async () => {
+    const onSkip = vi.fn()
+    render(<TourOverlay {...baseProps} onSkip={onSkip} />)
+    await userEvent.click(screen.getByRole('button', { name: /skip tour/i }))
+    expect(onSkip).toHaveBeenCalledOnce()
+  })
+
+  it('hides Back on the first step', () => {
+    render(<TourOverlay {...baseProps} />)
+    expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull()
+  })
+
+  it('renders a centered card when the anchor is missing', () => {
+    const { container } = render(<TourOverlay {...baseProps} />)
+    expect(container.ownerDocument.querySelector('[data-tour-cutout]')).toBeNull()
+  })
+
+  it('advances when the step event fires', () => {
+    const onNext = vi.fn()
+    const advancing: TourDefinition = {
+      id: 'files', label: 'Files',
+      steps: [{ id: 'a', title: 'Run it', body: 'Press run.', advanceOn: 'cell.run' }],
+    }
+    render(<TourOverlay tour={advancing} index={0} onNext={onNext} onBack={vi.fn()} onSkip={vi.fn()} />)
+    act(() => emitTourEvent('cell.run'))
+    expect(onNext).toHaveBeenCalled()
+  })
+
+  it('advances once for two events in the same tick', () => {
+    const onNext = vi.fn()
+    const advancing: TourDefinition = {
+      id: 'files', label: 'Files',
+      steps: [{ id: 'a', title: 'Run it', body: 'Press run.', advanceOn: 'cell.run' }],
+    }
+    render(<TourOverlay tour={advancing} index={0} onNext={onNext} onBack={vi.fn()} onSkip={vi.fn()} />)
+    act(() => {
+      emitTourEvent('cell.run')
+      emitTourEvent('cell.run')
+    })
+    expect(onNext).toHaveBeenCalledOnce()
+  })
+
+  it('re-advances the same step after Back', async () => {
+    const onNext = vi.fn()
+    const advancing: TourDefinition = {
+      id: 'files', label: 'Files',
+      steps: [
+        { id: 'a', title: 'Run it', body: 'Press run.', advanceOn: 'cell.run' },
+        { id: 'b', title: 'Next up', body: 'Keep going.' },
+      ],
+    }
+    function Harness() {
+      const [index, setIndex] = useState(0)
+      return (
+        <TourOverlay
+          tour={advancing}
+          index={index}
+          onNext={() => { onNext(); setIndex(i => Math.min(i + 1, 1)) }}
+          onBack={() => setIndex(i => Math.max(i - 1, 0))}
+          onSkip={vi.fn()}
+        />
+      )
+    }
+    render(<Harness />)
+    act(() => emitTourEvent('cell.run'))
+    expect(onNext).toHaveBeenCalledTimes(1)
+    await userEvent.click(screen.getByRole('button', { name: /^back$/i }))
+    act(() => emitTourEvent('cell.run'))
+    expect(onNext).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows the waiting label on an advancing step', () => {
+    const advancing: TourDefinition = {
+      id: 'files', label: 'Files',
+      steps: [{ id: 'a', title: 'Run it', body: 'Press run.', anchor: 'x', advanceOn: 'cell.run' }],
+    }
+    render(<TourOverlay tour={advancing} index={0} onNext={vi.fn()} onBack={vi.fn()} onSkip={vi.fn()} />)
+    expect(screen.getByText(/WAITING FOR RUN/)).toBeTruthy()
+  })
+
+  it('clicks the anchored element when Do it for me is used', async () => {
+    const onClick = vi.fn()
+    const btn = document.createElement('button')
+    btn.setAttribute('data-tour', 'cell.run')
+    mockRect(btn, 10, 10, 80, 24)
+    btn.addEventListener('click', onClick)
+    document.body.appendChild(btn)
+    try {
+      const advancing: TourDefinition = {
+        id: 'files', label: 'Files',
+        steps: [{ id: 'a', title: 'Run it', body: 'Press run.', anchor: 'cell.run', advanceOn: 'cell.run', clickToAdvance: true }],
+      }
+      render(<TourOverlay tour={advancing} index={0} onNext={vi.fn()} onBack={vi.fn()} onSkip={vi.fn()} />)
+      await userEvent.click(await screen.findByRole('button', { name: /do it for me/i }))
+      expect(onClick).toHaveBeenCalledOnce()
+    } finally {
+      btn.remove()
+    }
+  })
+
+  it('does not offer Do it for me when the anchor is missing', () => {
+    const advancing: TourDefinition = {
+      id: 'files', label: 'Files',
+      steps: [{ id: 'a', title: 'Run it', body: 'Press run.', anchor: 'missing.anchor', advanceOn: 'cell.run', clickToAdvance: true }],
+    }
+    render(<TourOverlay tour={advancing} index={0} onNext={vi.fn()} onBack={vi.fn()} onSkip={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: /do it for me/i })).toBeNull()
+  })
+
+  it('does not offer Do it for me without clickToAdvance', async () => {
+    const el = appendAnchor('cell.run')
+    try {
+      const advancing: TourDefinition = {
+        id: 'files', label: 'Files',
+        steps: [{ id: 'a', title: 'Run it', body: 'Press run.', anchor: 'cell.run', advanceOn: 'cell.run' }],
+      }
+      render(<TourOverlay tour={advancing} index={0} onNext={vi.fn()} onBack={vi.fn()} onSkip={vi.fn()} />)
+      await waitFor(() => expect(document.querySelector('[data-tour-cutout]')).not.toBeNull())
+      expect(screen.queryByRole('button', { name: /do it for me/i })).toBeNull()
+    } finally {
+      el.remove()
+    }
+  })
+
+  it('returns focus to the dialog when Do it for me advances', async () => {
+    const el = appendAnchor('cell.run')
+    try {
+      const advancing: TourDefinition = {
+        id: 'files', label: 'Files',
+        steps: [
+          { id: 'a', title: 'Run it', body: 'Press run.', anchor: 'cell.run', advanceOn: 'cell.run', clickToAdvance: true },
+          { id: 'b', title: 'Next up', body: 'Keep going.' },
+        ],
+      }
+      const props = { tour: advancing, onNext: vi.fn(), onBack: vi.fn(), onSkip: vi.fn() }
+      const { rerender } = render(<TourOverlay {...props} index={0} />)
+      await userEvent.click(await screen.findByRole('button', { name: /do it for me/i }))
+      const dialog = screen.getByRole('dialog')
+      expect(dialog).not.toHaveFocus()
+      rerender(<TourOverlay {...props} index={1} />)
+      await waitFor(() => expect(dialog).toHaveFocus())
+    } finally {
+      el.remove()
+    }
+  })
+
+  it('draws the cutout and reticle around an anchored element', async () => {
+    const el = appendAnchor('sidebar.files')
+    try {
+      const { container } = render(<TourOverlay {...baseProps} />)
+      await waitFor(() => {
+        expect(container.ownerDocument.querySelector('[data-tour-cutout]')).not.toBeNull()
+      })
+      expect(container.ownerDocument.querySelectorAll('[data-tour-reticle]')).toHaveLength(4)
+    } finally {
+      el.remove()
+    }
+  })
+
+  it('keeps the cutout clickable while the scrim blocks the rest', async () => {
+    const el = appendAnchor('sidebar.files')
+    try {
+      const { container } = render(<TourOverlay {...baseProps} />)
+      const doc = container.ownerDocument
+      await waitFor(() => expect(doc.querySelector('[data-tour-cutout]')).not.toBeNull())
+      const scrims = doc.querySelectorAll<HTMLElement>('.tour-scrim')
+      expect(scrims).toHaveLength(4)
+      scrims.forEach(scrim => expect(scrim.style.pointerEvents).toBe('auto'))
+      expect(doc.querySelector<HTMLElement>('.tour-root')?.style.pointerEvents).toBe('none')
+      expect(doc.querySelector<HTMLElement>('[data-tour-cutout]')?.style.pointerEvents).toBe('none')
+    } finally {
+      el.remove()
+    }
+  })
+
+  it('re-centers an anchorless card after a resize', async () => {
+    const width = window.innerWidth
+    const height = window.innerHeight
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 })
+    try {
+      render(<TourOverlay {...baseProps} index={1} />)
+      const dialog = screen.getByRole('dialog')
+      expect(dialog.style.left).toBe('342px')
+      expect(dialog.style.top).toBe('289px')
+
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 500 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 700 })
+      act(() => { window.dispatchEvent(new Event('resize')) })
+
+      await waitFor(() => expect(dialog.style.left).toBe('80px'))
+      expect(dialog.style.top).toBe('255px')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
+    }
+  })
+
+  it('docks the card to the bottom on mobile and skips placement', async () => {
+    const el = appendAnchor('sidebar.files')
+    const width = window.innerWidth
+    const height = window.innerHeight
+    const originalScrollBy = window.scrollBy
+    const scrollBy = vi.fn()
+    const restoreMatchMedia = stubMatchMedia(true)
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 500 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+    Object.defineProperty(window, 'scrollBy', { configurable: true, writable: true, value: scrollBy })
+    try {
+      render(<TourOverlay {...baseProps} />)
+      const dialog = screen.getByRole('dialog')
+      expect(dialog.style.left).toBe('0px')
+      expect(dialog.style.right).toBe('0px')
+      expect(dialog.style.bottom).toBe('0px')
+      expect(dialog.style.top).toBe('')
+      expect(dialog.style.borderTopLeftRadius).toBe('4px')
+      expect(dialog.style.borderBottomLeftRadius).toBe('0px')
+      expect(dialog.style.overflowY).toBe('auto')
+      expect(dialog.style.maxHeight).toContain('100dvh')
+      expect(dialog.style.paddingBottom).toContain('safe-area-inset-bottom')
+      await waitFor(() => expect(scrollBy).toHaveBeenCalled())
+    } finally {
+      restoreMatchMedia()
+      Object.defineProperty(window, 'scrollBy', { configurable: true, writable: true, value: originalScrollBy })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
+      el.remove()
+    }
+  })
+
+  it('does not skip on Escape while typing in a field', async () => {
+    const onSkip = vi.fn()
+    render(<TourOverlay {...baseProps} onSkip={onSkip} />)
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    input.focus()
+    try {
+      await userEvent.keyboard('{Escape}')
+      expect(onSkip).not.toHaveBeenCalled()
+    } finally {
+      input.remove()
+    }
+  })
+
+  it('keeps Escape live while an aria-modal layer is present', async () => {
+    const onSkip = vi.fn()
+    render(<TourOverlay {...baseProps} onSkip={onSkip} />)
+    const modal = document.createElement('div')
+    modal.setAttribute('role', 'dialog')
+    modal.setAttribute('aria-modal', 'true')
+    document.body.appendChild(modal)
+    try {
+      await userEvent.keyboard('{Escape}')
+      expect(onSkip).toHaveBeenCalledOnce()
+    } finally {
+      modal.remove()
+    }
+  })
+
+  it('wraps Shift+Tab from the container to the last control', async () => {
+    const restoreRects = stubClientRects()
+    try {
+      render(<TourOverlay {...baseProps} index={1} />)
+      expect(screen.getByRole('dialog')).toHaveFocus()
+      await userEvent.tab({ shift: true })
+      expect(screen.getByRole('button', { name: /^done$/i })).toHaveFocus()
+    } finally {
+      restoreRects()
+    }
+  })
+
+  it('stops overlay pointer events from reaching document handlers', async () => {
+    const spy = vi.fn()
+    document.addEventListener('mousedown', spy)
+    try {
+      render(<TourOverlay {...baseProps} />)
+      await userEvent.click(screen.getByRole('button', { name: /^next$/i }))
+      expect(spy).not.toHaveBeenCalled()
+    } finally {
+      document.removeEventListener('mousedown', spy)
+    }
+  })
+})

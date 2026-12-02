@@ -20,6 +20,12 @@ export interface TourStep {
   body: string
   placement?: 'auto' | Side
   advanceOn?: TourEventName
+  /**
+   * The tour may perform the step's action for the user ("Do it for me").
+   * Opt-in per step, and only for idempotent controls (run, add, open) — never
+   * for actions that send a message or create something irreversible.
+   */
+  clickToAdvance?: boolean
   primaryLabel?: string
   padding?: number
 }
