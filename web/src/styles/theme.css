@@ -466,6 +466,18 @@ a:hover {
   background: rgba(255, 255, 255, 0.05);
 }
 
+/* Guides menu rows: the profile dropdown has no wash, but these rows are
+   larger and read as a list, so they get the same subtle hover as nav items.
+   aria-disabled rows stay focusable but do not react. */
+.guides-menu-item {
+  background: transparent;
+  transition: background 0.12s ease;
+}
+
+.guides-menu-item:hover:not(:disabled):not([aria-disabled='true']) {
+  background: var(--bg-secondary);
+}
+
 /* ── App shell height ───────────────────────────────────────────────────── */
 /* 100dvh tracks the visible viewport in browsers with dynamic toolbars
    (mobile Safari, etc.). A plain 100vh shell can be taller than the visible

@@ -563,3 +563,40 @@ describe('TourProvider', () => {
     await waitFor(() => expect(qc.getQueryData(['onboarding', USER_A])).toEqual(serverDoc()))
   })
 })
+
+describe('useTours outside a provider', () => {
+  it('returns a stable disabled shape instead of throwing', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { result, rerender } = renderHook(() => useTours())
+
+      expect(result.current.ready).toBe(false)
+      expect(result.current.unavailable).toBe(true)
+      expect(result.current.doc).toBeUndefined()
+      expect(result.current.active).toBeNull()
+      expect(result.current.status('files')).toBe('unseen')
+      expect(result.current.canAutoStart('files')).toBe(false)
+      expect(await result.current.tryAutoStart('files')).toBe(false)
+
+      // Mutations are no-ops; none may throw outside the shell.
+      act(() => {
+        result.current.start('files')
+        result.current.next()
+        result.current.back()
+        result.current.skip()
+        result.current.complete()
+        result.current.dismissChecklist()
+        result.current.retry()
+      })
+      expect(result.current.active).toBeNull()
+
+      // The same object is reused so effects depending on it stay stable.
+      const first = result.current
+      rerender()
+      expect(result.current).toBe(first)
+      expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+})

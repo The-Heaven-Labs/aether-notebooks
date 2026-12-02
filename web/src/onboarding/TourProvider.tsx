@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -50,6 +51,8 @@ interface ToursContextValue {
    * unseen there. Returns whether a tour was started.
    */
   tryAutoStart: (id: TourId) => Promise<boolean>
+  /** Re-reads progress after a failed load (the Guides "Try again" action). */
+  retry: () => void
   start: (id: TourId, opts?: StartTourOptions) => void
   next: () => void
   back: () => void
@@ -60,11 +63,41 @@ interface ToursContextValue {
 
 const ToursContext = createContext<ToursContextValue | null>(null)
 
+/**
+ * Stable stand-in for consumers rendered outside the provider (the top bar in
+ * unit tests, isolated previews). Onboarding is simply off: progress reads are
+ * empty and every mutation is a no-op, so nothing throws and nothing starts.
+ * The object is module-scoped so effects depending on its callbacks do not
+ * re-run on every render.
+ */
+const DISABLED_TOURS: ToursContextValue = {
+  ready: false,
+  unavailable: true,
+  doc: undefined,
+  active: null,
+  status: () => 'unseen',
+  canAutoStart: () => false,
+  tryAutoStart: async () => false,
+  retry: () => {},
+  start: () => {},
+  next: () => {},
+  back: () => {},
+  skip: () => {},
+  complete: () => {},
+  dismissChecklist: () => {},
+}
+
+/** The fallback is expected in isolation tests; warn once per outside consumer. */
 // eslint-disable-next-line react-refresh/only-export-components -- the provider and its consumer hook are one module by design
 export function useTours(): ToursContextValue {
   const ctx = useContext(ToursContext)
-  if (!ctx) throw new Error('useTours must be used inside TourProvider')
-  return ctx
+  const warned = useRef(false)
+  useEffect(() => {
+    if (ctx || warned.current || !import.meta.env.DEV) return
+    warned.current = true
+    console.warn('useTours used outside TourProvider; onboarding is disabled.')
+  }, [ctx])
+  return ctx ?? DISABLED_TOURS
 }
 
 function killSwitchOn(): boolean {
@@ -296,8 +329,14 @@ export function TourProvider({ children }: { children: ReactNode }) {
     // cannot both start: whichever refetch resolves second sees activeRef set
     // here and returns false at the check above.
     start(id)
-    return activeRef.current?.id === id
+    // Refs are not narrowed by control-flow guards above: TS keeps the earlier
+    // `null` narrowing and would reject `.id` on a ref typed `ActiveTour | null`.
+    return (activeRef.current as ActiveTour | null)?.id === id
   }, [refetch, start])
+
+  const retry = useCallback(() => {
+    void refetch()
+  }, [refetch])
 
   const next = useCallback(() => {
     const current = activeRef.current
@@ -375,6 +414,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
       status,
       canAutoStart,
       tryAutoStart,
+      retry,
       start,
       next,
       back,
@@ -382,7 +422,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
       complete,
       dismissChecklist,
     }),
-    [ready, unavailable, doc, active, status, canAutoStart, tryAutoStart, start, next, back, skip, complete, dismissChecklist],
+    [ready, unavailable, doc, active, status, canAutoStart, tryAutoStart, retry, start, next, back, skip, complete, dismissChecklist],
   )
 
   return <ToursContext.Provider value={value}>{children}</ToursContext.Provider>

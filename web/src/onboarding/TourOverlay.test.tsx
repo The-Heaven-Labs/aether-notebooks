@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { render, screen, act, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { TourOverlay } from './TourOverlay'
+import { TOUR_ANCHOR } from './anchors'
 import { emitTourEvent } from './events'
 import type { TourDefinition } from './types'
 
@@ -142,7 +143,7 @@ describe('TourOverlay', () => {
   it('shows the waiting label on an advancing step', () => {
     const advancing: TourDefinition = {
       id: 'files', label: 'Files',
-      steps: [{ id: 'a', title: 'Run it', body: 'Press run.', anchor: 'x', advanceOn: 'cell.run' }],
+      steps: [{ id: 'a', title: 'Run it', body: 'Press run.', anchor: TOUR_ANCHOR.notebook.run, advanceOn: 'cell.run' }],
     }
     render(<TourOverlay tour={advancing} index={0} onNext={vi.fn()} onBack={vi.fn()} onSkip={vi.fn()} />)
     expect(screen.getByText(/WAITING FOR RUN/)).toBeTruthy()
@@ -171,7 +172,7 @@ describe('TourOverlay', () => {
   it('does not offer Do it for me when the anchor is missing', () => {
     const advancing: TourDefinition = {
       id: 'files', label: 'Files',
-      steps: [{ id: 'a', title: 'Run it', body: 'Press run.', anchor: 'missing.anchor', advanceOn: 'cell.run', clickToAdvance: true }],
+      steps: [{ id: 'a', title: 'Run it', body: 'Press run.', anchor: TOUR_ANCHOR.agents.composer, advanceOn: 'cell.run', clickToAdvance: true }],
     }
     render(<TourOverlay tour={advancing} index={0} onNext={vi.fn()} onBack={vi.fn()} onSkip={vi.fn()} />)
     expect(screen.queryByRole('button', { name: /do it for me/i })).toBeNull()

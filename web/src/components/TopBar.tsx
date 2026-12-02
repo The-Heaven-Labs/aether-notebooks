@@ -4,6 +4,7 @@ import { Keyboard, Menu, Search } from 'lucide-react'
 import { useAuth } from '../hooks/useAuth'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { isApplePlatform } from '../utils/platform'
+import { GuidesMenu } from '../onboarding/GuidesMenu'
 import { Kbd } from './Kbd'
 import { openMobileSidebar } from './Sidebar'
 
@@ -104,6 +105,7 @@ export function TopBar({ onShowShortcuts, onOpenSearch }: TopBarProps) {
       ) : (
         <div style={styles.spacer} />
       )}
+      <GuidesMenu onShowShortcuts={onShowShortcuts} />
       {onShowShortcuts && (
         <button
           style={styles.shortcutsBtn}
