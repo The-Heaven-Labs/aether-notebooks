@@ -246,7 +246,7 @@ site.
 | Connectors page footer | One quiet `SAMPLE` card, not a managed row — no edit/delete/permissions | `DemoConnectorCard` |
 | Guides menu | Reachable via "Open the sample notebook" | `GuidesMenu` |
 | Search | Excluded from connector results | `is_demo = false` predicate in the connector branch |
-| Trash | Never listed (never soft-deleted) | `DELETE` returns 400 for `is_demo` |
+| Trash | Never listed; never soft-deleted | `DELETE` returns 400 for `is_demo`; the trash listing filters `is_demo = false`; seeding resurrects a soft-deleted demo row in place |
 | Agent/MCP `list_connectors` | Included with `is_demo: true` | Agents working in the sample notebook can inspect it; humans' pickers do not |
 | Warehouse sync | Untouched (no `warehouse_id`) | Existing unmanaged path |
 
@@ -376,13 +376,19 @@ An agent with no tools shows "This agent has no tools enabled yet" and points at
 ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarding JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE connectors ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT false;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_connectors_demo_per_org
-  ON connectors (org_id) WHERE is_demo AND deleted_at IS NULL;
+  ON connectors (org_id) WHERE is_demo;
 UPDATE users SET onboarding = '{"version":1,"legacy":true}'::jsonb
   WHERE onboarding = '{}'::jsonb;
 ```
 
+The demo slot deliberately includes soft-deleted rows: a trashed demo keeps the slot, so a second
+one can never exist and a generic trash restore cannot hit a unique violation. Seeding therefore
+resurrects rather than re-inserts (`ON CONFLICT (org_id) WHERE is_demo DO UPDATE SET deleted_at =
+NULL RETURNING id`), and the generic trash listing filters `is_demo = false` as defense in depth.
+The `ON CONFLICT` predicate must match the index exactly; a mismatch fails with SQLSTATE 42P10.
+
 The backfill runs once, before any new account exists on a fresh install, so it only touches the
-installed base.
+installed base; it must never be re-applied after new accounts exist.
 
 **Progress document.**
 

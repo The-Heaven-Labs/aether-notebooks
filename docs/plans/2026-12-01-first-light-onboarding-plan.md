@@ -30,7 +30,7 @@
 **Files:**
 - Create: `internal/database/migrations/V140__onboarding.sql`
 - Modify: `internal/models/connector.go:8-31`
-- Test: `internal/api/onboarding_handlers_test.go` (created in Task 2; this task's assertions land there)
+- Test: `internal/database/database_test.go` (new `TestMigration140Onboarding`)
 
 - [ ] **Step 1: Write the migration**
 
@@ -51,7 +51,7 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarding JSONB NOT NULL DEFAULT '{}
 ALTER TABLE connectors ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT false;
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_connectors_demo_per_org
-  ON connectors (org_id) WHERE is_demo AND deleted_at IS NULL;
+  ON connectors (org_id) WHERE is_demo;
 
 UPDATE users
    SET onboarding = '{"version":1,"legacy":true}'::jsonb
@@ -82,10 +82,22 @@ Add the type constant next to the other connector types:
 Run: `bash scripts/go-test.sh ./internal/api/ -run 'TestEveryoneGroupExists' -count=1 -v`
 Expected: PASS (the test server applies all migrations at startup; a syntax error fails here).
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 4: Pin the schema contract with a migration test**
+
+Add `TestMigration140Onboarding` to `internal/database/database_test.go`, following
+`TestMigration107Warehouses`: connect, `db.Migrate`, then assert (a) both columns exist with
+`is_nullable = 'NO'` and the expected defaults; (b) `pg_indexes.indexdef` for
+`idx_connectors_demo_per_org` contains `WHERE is_demo` and does **not** contain `deleted_at`;
+(c) inside a rolled-back transaction, a second live demo row for one org fails with SQLSTATE
+`23505`, still fails after the first is soft-deleted, and the resurrect upsert
+`ON CONFLICT (org_id) WHERE is_demo DO UPDATE SET deleted_at = NULL RETURNING id` returns the
+original id; (d) inside a rolled-back transaction, the backfill UPDATE marks a `{}` user
+`{"version":1,"legacy":true}` and leaves a non-empty document byte-identical.
+
+- [ ] **Step 5: Commit**
 
 ```bash
-git add internal/database/migrations/V140__onboarding.sql internal/models/connector.go
+git add internal/database/migrations/V140__onboarding.sql internal/database/database_test.go internal/models/connector.go
 git commit -m "feat: add onboarding progress and demo connector schema"
 ```
 
@@ -1037,17 +1049,11 @@ func (s *Server) ensureDemoConnector(ctx context.Context, q querier, orgID strin
 
 	var id string
 	err = q.QueryRow(ctx,
-		`WITH inserted AS (
-		   INSERT INTO connectors (org_id, name, type, config_encrypted, is_demo, max_rows, timeout_seconds)
-		   VALUES ($1, 'Sample data', $2, $3, true, 1000, 30)
-		   ON CONFLICT (org_id) WHERE is_demo AND deleted_at IS NULL DO NOTHING
-		   RETURNING id
-		 )
-		 SELECT id FROM inserted
-		 UNION ALL
-		 SELECT id FROM connectors
-		  WHERE org_id = $1 AND is_demo AND deleted_at IS NULL
-		 LIMIT 1`,
+		`INSERT INTO connectors (org_id, name, type, config_encrypted, is_demo, max_rows, timeout_seconds)
+		 VALUES ($1, 'Sample data', $2, $3, true, 1000, 30)
+		 ON CONFLICT (org_id) WHERE is_demo
+		 DO UPDATE SET deleted_at = NULL
+		 RETURNING id`,
 		orgID, string(models.ConnectorDemo), encrypted,
 	).Scan(&id)
 	if err != nil {
@@ -1159,7 +1165,7 @@ In `internal/api/connector_handlers.go`:
 
 Use the handler's existing path-variable name and org claim; the shape above is a guide, not a literal copy.
 
-4. In `handleListConnectors`, add `c.is_demo` to the `SELECT` (after `c.last_error`) and the matching `&c.IsDemo` to the `rows.Scan` call, in the same position.
+4. Populate `IsDemo` on **every** connector read that feeds a response, not just the list: `handleListConnectors`, `handleGetConnector`, the load inside `handleUpdateConnector`, and the agent `list_connectors` query (`internal/agent/tools_platform.go`). Add `is_demo` to each `SELECT` and `&c.IsDemo` to each `Scan` in the same position. A forgotten one silently reports `false` (the Go zero value plus `omitempty`), which would surface the demo row in the Connectors page — the exact outcome the design forbids. Add a response assertion (`is_demo: true` on the demo row) to the list test so an omission cannot regress.
 
 5. In `internal/api/search_handlers.go:49`, add the predicate to the connector title query:
 
@@ -1168,10 +1174,17 @@ SELECT id::text, name, updated_at FROM connectors
  WHERE org_id = $1 AND deleted_at IS NULL AND is_demo = false AND name ILIKE $2
 ```
 
+6. In `internal/api/notebook_handlers.go`, filter the demo out of the generic trash list and refuse to restore it:
+
+- Add `AND is_demo = false` to the connectors trash query (`handleListTrash`, around line 620).
+- In `handleRestoreFromTrash`, when `req.Type == "connector"`, reject a demo row with `400 "the sample connector cannot be restored"` (the same is_demo lookup as the delete guard). With the V140 index covering trashed rows, a second demo cannot exist, so this is defense in depth rather than a collision fix.
+
+7. In `internal/api/demo_connector_test.go`, add `TestDemoConnectorTrashAndResurrect`: soft-delete the demo row directly in SQL, call the starter-notebook endpoint (which re-runs seeding), and assert the demo row is back with the **same id** and `deleted_at IS NULL`; then assert `GET /trash` never lists it.
+
 - [ ] **Step 6: Run the tests**
 
 Run: `bash scripts/go-test.sh ./internal/api/ -run 'TestDemoConnector' -count=1 -v`
-Expected: PASS (3 tests).
+Expected: PASS (4 tests).
 
 Run the broader list/search tests to catch regressions:
 `bash scripts/go-test.sh ./internal/api/ -run 'TestListConnectors|TestSearch' -count=1`
