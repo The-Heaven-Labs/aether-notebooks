@@ -320,12 +320,18 @@ describe('TourProvider', () => {
     expect(result.current.active).toBeNull()
   })
 
-  it('suppresses auto-start for legacy accounts', async () => {
+  it('auto-starts tours for legacy accounts too', async () => {
     store.docs[USER_A] = { ...emptyDoc(), legacy: true }
     const { result } = await renderTours()
-    expect(result.current.canAutoStart('files')).toBe(false)
-    expect(await result.current.tryAutoStart('files')).toBe(false)
-    expect(result.current.active).toBeNull()
+    expect(result.current.canAutoStart('files')).toBe(true)
+
+    let started = false
+    await act(async () => {
+      started = await result.current.tryAutoStart('files')
+    })
+
+    expect(started).toBe(true)
+    expect(result.current.active).toEqual({ id: 'files', index: 0 })
   })
 
   it('reports unavailable when the progress request fails', async () => {

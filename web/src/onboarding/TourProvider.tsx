@@ -323,7 +323,8 @@ export function TourProvider({ children }: { children: ReactNode }) {
     // server state, so auto-start stays off rather than trusting the cache.
     if (error || !data) return false
 
-    if (data.legacy) return false
+    // Tours are for everyone, including accounts that predate the onboarding
+    // release: the legacy flag no longer suppresses auto-start.
     const tour = findTour(id)
     if (!tour) return false
     // Unseen tours start; a "seen" tour with a mid-way step resumes. Completed,
@@ -401,7 +402,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
   const canAutoStart = useCallback(
     (id: TourId): boolean => {
       if (!ready || unavailable || disabled) return false
-      if (!doc || doc.legacy) return false
+      if (!doc) return false
       // The state closure is stale within a single commit; the ref is not.
       if (activeRef.current !== null) return false
       const tour = findTour(id)
