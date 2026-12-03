@@ -441,11 +441,29 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
   const scrollAreaRef = useRef<HTMLDivElement | null>(null)
   const [selection, setSelection] = useState<CellRange | null>(null)
   const [columnWidths, setColumnWidths] = useState<Record<number, number>>({})
+  // The scroll area's content width, used to let a short table fill the pane
+  // instead of leaving unused space after its fixed-width columns.
+  const [tableViewportWidth, setTableViewportWidth] = useState(0)
   // Set on mouseup after a real drag so the synthesised click does not also
   // open the detail panel.
   const suppressCellClickRef = useRef(false)
   const tableIdRef = useRef(0)
   if (tableIdRef.current === 0) tableIdRef.current = ++nextSelectionTableId
+
+  // Measure the table pane so the columns can share any leftover width. The
+  // vertical scrollbar is excluded from clientWidth, so filling to it never
+  // introduces a horizontal scrollbar of its own.
+  useEffect(() => {
+    if (view !== 'table') return
+    const el = scrollAreaRef.current
+    if (!el) return
+    const update = () => setTableViewportWidth(el.clientWidth)
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [view])
 
   const copyDetail = useCallback(() => {
     if (!detail) return
@@ -505,6 +523,23 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
     [rs.rows, sortColIndex, sort.direction, sortType],
   )
 
+  // When no column has been resized by hand and the fixed default widths leave
+  // room, share the pane's data width across the columns. A single column gets
+  // the whole pane instead of a 140px sliver; several columns split it evenly.
+  // A hand-resized column pins the layout, so auto-expansion steps aside.
+  const autoExpandColumns = Object.keys(columnWidths).length === 0
+  const columnWidthFor = (index: number): number => {
+    const resized = columnWidths[index]
+    if (resized !== undefined) return resized
+    const count = rs.columns.length
+    if (!autoExpandColumns || tableViewportWidth <= 0 || count === 0) return COL_WIDTH
+    const dataWidth = Math.max(0, tableViewportWidth - ROW_NUM_WIDTH)
+    const even = Math.floor(dataWidth / count)
+    if (even <= COL_WIDTH) return COL_WIDTH
+    // Give the last column the rounding remainder so the row ends flush.
+    return index === count - 1 ? dataWidth - even * (count - 1) : even
+  }
+
   const rowVirtualizer = useVirtualizer({
     count: displayRows.length,
     getScrollElement: () => scrollAreaRef.current,
@@ -514,7 +549,7 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
   const columnVirtualizer = useVirtualizer({
     count: rs.columns.length,
     getScrollElement: () => scrollAreaRef.current,
-    estimateSize: (index: number) => columnWidths[index] ?? COL_WIDTH,
+    estimateSize: (index: number) => columnWidthFor(index),
     horizontal: true,
     overscan: 4,
   })
@@ -571,7 +606,7 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
   // the previous closure and wipe the resize.
   useEffect(() => {
     columnVirtualizer.measure()
-  }, [columnWidths, columnVirtualizer])
+  }, [columnWidths, tableViewportWidth, rs.columns.length, columnVirtualizer])
 
   const beginCellSelection = useCallback((e: React.MouseEvent, row: number, col: number) => {
     if (e.button !== 0) return
@@ -613,7 +648,10 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
     e.preventDefault()
     e.stopPropagation()
     const startX = e.clientX
-    const startWidth = columnWidths[colIndex] ?? COL_WIDTH
+    const startWidth = columnWidthFor(colIndex)
+    // An auto-expanded column can be wider than the manual cap; do not snap it
+    // back on the first pixel of the drag.
+    const maxWidth = Math.max(COL_MAX_WIDTH, startWidth)
     let finalWidth = startWidth
     const applyWidth = (width: number) => {
       finalWidth = width
@@ -621,7 +659,7 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
       columnVirtualizer.resizeItem(colIndex, width)
     }
     const onMouseMove = (ev: MouseEvent) => {
-      applyWidth(Math.min(COL_MAX_WIDTH, Math.max(COL_MIN_WIDTH, startWidth + (ev.clientX - startX))))
+      applyWidth(Math.min(maxWidth, Math.max(COL_MIN_WIDTH, startWidth + (ev.clientX - startX))))
     }
     const onMouseUp = () => {
       window.removeEventListener('mousemove', onMouseMove)
@@ -634,7 +672,7 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
     document.body.style.userSelect = 'none'
     window.addEventListener('mousemove', onMouseMove)
     window.addEventListener('mouseup', onMouseUp)
-  }, [columnWidths, columnVirtualizer])
+  }, [columnWidths, tableViewportWidth, rs.columns.length, columnVirtualizer])
 
   const resetColumnWidth = useCallback((colIndex: number) => {
     columnVirtualizer.resizeItem(colIndex, COL_WIDTH)
@@ -892,7 +930,7 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
             <table
               style={{
                 ...styles.table,
-                width: ROW_NUM_WIDTH + columnVirtualizer.getTotalSize(),
+                width: ROW_NUM_WIDTH + rs.columns.reduce((sum, _col, index) => sum + columnWidthFor(index), 0),
                 tableLayout: 'fixed',
                 borderCollapse: 'separate',
                 borderSpacing: 0,
@@ -909,7 +947,7 @@ const TableOutput = memo(function TableOutput({ rs, fixedView, cellId, chartConf
                       <th
                         key={col.name}
                         scope="col"
-                        style={{ ...styles.th, width: columnWidths[colIndex] ?? COL_WIDTH, cursor: 'pointer', userSelect: 'none' }}
+                        style={{ ...styles.th, width: columnWidthFor(colIndex), cursor: 'pointer', userSelect: 'none' }}
                         onClick={() => handleColumnClick(col.name)}
                         title={`Sort by ${col.name}`}
                       >

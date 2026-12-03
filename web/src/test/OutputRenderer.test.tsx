@@ -689,6 +689,53 @@ describe('TableOutput column resize', () => {
   })
 })
 
+// ── Column fill ──────────────────────────────────────────────────────────────
+
+describe('TableOutput column fill', () => {
+  beforeEach(() => {
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 300 })
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => 800 })
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 800 })
+  })
+  afterEach(() => {
+    delete (HTMLElement.prototype as { offsetHeight?: unknown }).offsetHeight
+    delete (HTMLElement.prototype as { offsetWidth?: unknown }).offsetWidth
+    delete (HTMLElement.prototype as { clientWidth?: unknown }).clientWidth
+  })
+
+  async function renderColumns(cellId: string, count: number) {
+    const columns = Array.from({ length: count }, (_, i) => ({ name: `c${i}`, type: 'string' }))
+    const rows = [Array.from({ length: count }, (_, i) => `v${i}`)]
+    const utils = renderWithQuery(
+      <OutputRenderer outputs={[{ type: 'table', data: { columns, rows } }]} cellId={cellId} />,
+    )
+    await waitFor(() => expect(utils.container.querySelector('td[data-row="0"][data-col="0"]')).toBeTruthy())
+    return utils
+  }
+
+  const headers = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll<HTMLElement>('thead th')).slice(1)
+
+  it('expands a small number of columns to use the pane width', async () => {
+    const { container } = await renderColumns('cell-col-fill-one', 1)
+    await waitFor(() => expect(headers(container)[0].style.width).toBe('760px'))
+  })
+
+  it('splits the pane width between a few columns', async () => {
+    const { container } = await renderColumns('cell-col-fill-two', 2)
+    await waitFor(() => {
+      expect(headers(container).map(th => th.style.width)).toEqual(['380px', '380px'])
+    })
+  })
+
+  it('keeps the fixed width when the columns already fill the pane', async () => {
+    const { container } = await renderColumns('cell-col-fill-many', 6)
+    await waitFor(() => {
+      expect(headers(container).every(th => th.style.width === '140px')).toBe(true)
+    })
+  })
+})
+
 // ── Per-column formats ────────────────────────────────────────────────────────
 
 describe('TableOutput column formats', () => {
