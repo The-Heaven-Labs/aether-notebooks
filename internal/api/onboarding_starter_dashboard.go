@@ -30,10 +30,12 @@ func starterDashboardWidgets() []starterWidget {
 			kind:  "metric",
 			query: `SELECT ROUND(SUM(revenue), 2) AS revenue FROM sales`,
 			config: map[string]any{
-				"value_column": "revenue",
-				"aggregation":  "sum",
-				"label":        "Total revenue",
-				"format":       map[string]any{"style": "currency", "currency": "USD", "decimals": 0},
+				"metric": map[string]any{
+					"value_column": "revenue",
+					"aggregation":  "sum",
+					"label":        "Total revenue",
+					"format":       map[string]any{"style": "currency", "currency": "USD", "decimals": 0},
+				},
 			},
 			layout: map[string]any{"row": 0, "col": 0, "width": 4, "height": 4},
 		},

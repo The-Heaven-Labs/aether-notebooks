@@ -90,6 +90,12 @@ func TestStarterDashboardCreatesFunctionalSample(t *testing.T) {
 			require.NotEmpty(t, cfg["xAxis"])
 			require.NotEmpty(t, cfg["yAxis"])
 		}
+		if w.Type == "metric" {
+			metric, ok := cfg["metric"].(map[string]any)
+			require.True(t, ok, "metric config must be nested under config.metric")
+			require.Equal(t, "revenue", metric["value_column"])
+			require.Equal(t, "sum", metric["aggregation"])
+		}
 	}
 	require.Equal(t, 1, types["metric"])
 	require.Equal(t, 2, types["chart"])
