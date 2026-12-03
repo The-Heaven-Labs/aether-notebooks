@@ -80,10 +80,19 @@ export function GuidesMenu({ onShowShortcuts }: GuidesMenuProps) {
       start(tourId, status(tourId) === 'seen' ? undefined : { force: true })
       return
     }
+    // A legacy org may have no recorded starter notebook, so the Notebook tour
+    // has nowhere to land. The sample-open helper creates or reopens it, then
+    // navigates; the pending replay starts the tour on the notebook page.
+    if (tourId === 'notebook' && !doc?.starter_notebook_id) {
+      requestTourReplay(tourId)
+      close(true)
+      void openSample()
+      return
+    }
     requestTourReplay(tourId)
     close(true)
     if (target) navigate(target)
-  }, [close, doc, navigate, pathname, start, status])
+  }, [close, doc, navigate, openSample, pathname, start, status])
 
   // A tour can start from elsewhere (auto-start, deep link) while the panel is
   // open. Closing on `active` avoids two surfaces competing for Escape. The
