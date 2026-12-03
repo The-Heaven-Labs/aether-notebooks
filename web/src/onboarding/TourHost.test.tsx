@@ -35,7 +35,10 @@ vi.mock('./tours', () => ({
 }))
 
 import { renderWithProviders } from '../test/utils'
+import { createStarterNotebook } from './progressApi'
 import { TourHost } from './TourHost'
+
+const createStarterMock = vi.mocked(createStarterNotebook)
 
 function LocationProbe() {
   const location = useLocation()
@@ -62,6 +65,7 @@ describe('TourHost', () => {
     mocks.next.mockClear()
     mocks.back.mockClear()
     mocks.skip.mockClear()
+    createStarterMock.mockClear()
   })
 
   it('renders the active tour and wires next, back, and skip', async () => {
@@ -103,6 +107,26 @@ describe('TourHost', () => {
     await waitFor(() =>
       expect(screen.getByTestId('location').textContent).toBe('/notebooks/nb-1'),
     )
+  })
+
+  it('opens the recipient starter notebook for a portable notebook link', async () => {
+    renderHost('/?tour=notebook')
+
+    await waitFor(() => expect(sessionStorage.getItem('aether:tour:replay')).toBe('notebook'))
+    await waitFor(() =>
+      expect(screen.getByTestId('location').textContent).toBe('/notebooks/nb-1'),
+    )
+    expect(createStarterMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not create a starter notebook for a notebook-specific link', async () => {
+    renderHost('/notebooks/nb-2?tour=notebook')
+
+    await waitFor(() =>
+      expect(screen.getByTestId('location').textContent).toBe('/notebooks/nb-2'),
+    )
+    expect(sessionStorage.getItem('aether:tour:replay')).toBe('notebook')
+    expect(createStarterMock).not.toHaveBeenCalled()
   })
 
   it('ignores an unknown tour id and keeps the param', async () => {
