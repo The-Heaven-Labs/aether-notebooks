@@ -738,3 +738,21 @@ func TestPreferenceRequiresServiceAccess(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &meta))
 	require.Equal(t, connB.String(), meta["connector_id"])
 }
+
+func TestWarehouseGrantRejectsNonGrantableSystemTable(t *testing.T) {
+	s, _ := warehouseHandlersServer(t)
+	orgID, _, admin := seedWarehouseOrgAdmin(t, s)
+	wh := createWarehouseViaAPI(t, s, admin, "Non-grantable WH")
+	memberID, _ := seedGrantOrgMember(t, s, orgID, "non-admin")
+
+	for _, table := range []string{"zookeeper", "symbols"} {
+		rec := createGrantViaAPI(t, s, admin, wh,
+			grantBody("user", memberID.String(), "system", table))
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	}
+	require.Zero(t, countWarehouseGrants(t, s, wh))
+
+	okRec := createGrantViaAPI(t, s, admin, wh,
+		grantBody("user", memberID.String(), "system", "query_log"))
+	require.Equal(t, http.StatusCreated, okRec.Code, okRec.Body.String())
+}

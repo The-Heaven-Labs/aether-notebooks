@@ -150,6 +150,19 @@ func (s *Server) reconcileWarehouse(ctx context.Context, warehouseID uuid.UUID) 
 		return s.failWarehouseSync(ctx, warehouseID, err)
 	}
 
+	dictionaries, dictErr := chaccess.LoadDictionaries(ctx, conn)
+	if dictErr != nil {
+		// Dictionary observation is an optimization, not a prerequisite: a
+		// least-privilege provisioner may not be able to read
+		// system.dictionaries. Degrade to SELECT-only bundles for this cycle
+		// (the next reconcile self-heals once the catalog is readable) rather
+		// than blocking every grant in the warehouse.
+		slog.Warn("warehouse dictionary observation failed; treating every grant as a table",
+			"warehouse_id", warehouseID, "error", dictErr)
+	} else {
+		desired.Dictionaries = dictionaries
+	}
+
 	actual, err := chaccess.LoadActual(ctx, conn, warehouseID, mode)
 	if err != nil {
 		return s.failWarehouseSync(ctx, warehouseID,
@@ -405,6 +418,12 @@ func (s *Server) loadWarehouseDesiredState(ctx context.Context, warehouseID, org
 		if err := grantRows.Scan(&g.SubjectType, &g.SubjectID, &g.Database, &g.Table); err != nil {
 			grantRows.Close()
 			return chaccess.DesiredState{}, fmt.Errorf("scan warehouse grant: %w", err)
+		}
+		if !chaccess.IsGrantableObject(g.Database, g.Table) {
+			slog.Warn("ignoring warehouse grant for a non-grantable object",
+				"warehouse_id", warehouseID,
+				"database", g.Database, "table", g.Table)
+			continue
 		}
 		switch g.SubjectType {
 		case "user":
@@ -724,7 +743,6 @@ func (s *Server) auditDeferredWarehouseIdentityCleanup(ctx context.Context, orgI
 // without ClickHouse.
 func compareWarehouseState(warehouseID uuid.UUID, desired chaccess.DesiredState, actual chaccess.ActualState, mode chaccess.PrivilegeMode) DriftReport {
 	report := DriftReport{WarehouseID: warehouseID}
-	bundle := mode.Bundle()
 
 	for ident, grants := range actual.Roles {
 		want := map[chaccess.Grant]struct{}{}
@@ -760,7 +778,7 @@ func compareWarehouseState(warehouseID uuid.UUID, desired chaccess.DesiredState,
 			report.MissingRoles = append(report.MissingRoles, ident)
 		}
 		for g := range rs.Grants {
-			if !coversBundle(actual.RolePrivileges[ident], g, bundle) {
+			if !coversBundle(actual.RolePrivileges[ident], g, mode.BundleFor(desired.KindOf(g))) {
 				report.MissingGrants = append(report.MissingGrants, grantDriftLabel(g, ident))
 			}
 		}
@@ -781,7 +799,7 @@ func compareWarehouseState(warehouseID uuid.UUID, desired chaccess.DesiredState,
 			}
 		}
 		for g := range us.DirectGrants {
-			if !coversBundle(user.DirectPrivileges, g, bundle) {
+			if !coversBundle(user.DirectPrivileges, g, mode.BundleFor(desired.KindOf(g))) {
 				report.MissingGrants = append(report.MissingGrants, grantDriftLabel(g, ident))
 			}
 		}

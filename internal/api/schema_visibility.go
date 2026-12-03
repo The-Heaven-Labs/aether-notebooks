@@ -210,3 +210,15 @@ func filterHiddenCatalogTables(patterns []*regexp.Regexp, tables []chaccess.Cata
 	}
 	return filtered
 }
+
+// filterGrantableSchemaTables removes ClickHouse objects that no warehouse
+// provisioner can delegate, so the grant picker never offers them.
+func filterGrantableSchemaTables(tables []executor.TableInfo) []executor.TableInfo {
+	out := make([]executor.TableInfo, 0, len(tables))
+	for _, t := range tables {
+		if chaccess.IsGrantableObject(t.Schema, t.Name) {
+			out = append(out, t)
+		}
+	}
+	return out
+}

@@ -1094,17 +1094,48 @@ func TestReconcileWarehouseAuditsDriftForProvisionedWarehouse(t *testing.T) {
 	require.Equal(t, 1, driftAudits)
 }
 
-// fullModeBundlePrivs expands object grants into the full (modern) mode's
-// read bundle as (object, privilege) pairs, matching the privilege maps
-// introspection produces.
+// fullModeBundlePrivs expands object grants into the modern table read bundle
+// as (object, privilege) pairs, matching the privilege maps introspection
+// produces for tables and views.
 func fullModeBundlePrivs(gs ...chaccess.Grant) map[chaccess.GrantPrivilege]struct{} {
-	m := make(map[chaccess.GrantPrivilege]struct{}, len(gs)*len(chaccess.PrivilegeModeFull.Bundle()))
+	bundle := chaccess.PrivilegeModeFull.BundleFor(chaccess.KindTable)
+	m := make(map[chaccess.GrantPrivilege]struct{}, len(gs)*len(bundle))
 	for _, g := range gs {
-		for _, p := range chaccess.PrivilegeModeFull.Bundle() {
+		for _, p := range bundle {
 			m[chaccess.GrantPrivilege{Grant: g, Access: p}] = struct{}{}
 		}
 	}
 	return m
+}
+
+// TestCompareWarehouseStateUsesPerObjectBundle pins the drift report to the
+// same per-object bundle the DDL plan uses: a SELECT-covered table is not
+// missing dictionary privileges, while a dictionary with only SELECT is.
+func TestCompareWarehouseStateUsesPerObjectBundle(t *testing.T) {
+	warehouseID := uuid.New()
+	table := chaccess.Grant{Database: "analytics", Table: "events"}
+	dict := chaccess.Grant{Database: "analytics", Table: "geo"}
+	desired := chaccess.DesiredState{
+		Roles: map[string]chaccess.RoleState{
+			"role_want": {Grants: map[chaccess.Grant]struct{}{table: {}, dict: {}}},
+		},
+		Dictionaries: map[chaccess.Grant]struct{}{dict: {}},
+	}
+	actual := chaccess.ActualState{
+		Roles: map[string]map[chaccess.Grant]struct{}{
+			"role_want": {table: {}, dict: {}},
+		},
+		RolePrivileges: map[string]map[chaccess.GrantPrivilege]struct{}{
+			"role_want": {
+				{Grant: table, Access: chaccess.AccessSelect}: {},
+				{Grant: dict, Access: chaccess.AccessSelect}:  {},
+			},
+		},
+	}
+	report := compareWarehouseState(warehouseID, desired, actual, chaccess.PrivilegeModeFull)
+	require.Contains(t, report.MissingGrants, "analytics.geo for role_want")
+	require.NotContains(t, report.MissingGrants, "analytics.events for role_want",
+		"a table covered by SELECT must not be reported as missing dictionary privileges")
 }
 
 // TestCompareWarehouseStateReportsAllDriftKinds exercises the pure diff
@@ -1218,8 +1249,8 @@ func TestCompareWarehouseStateReportsPartialExtraGrants(t *testing.T) {
 }
 
 // TestCompareWarehouseStateReportsPartialMissingGrants pins the coverage side:
-// a desired object observed with two of the three bundle privileges is present
-// in ClickHouse yet still missing access for the third.
+// a desired dictionary observed with two of the three bundle privileges is
+// present in ClickHouse yet still missing access for the third.
 func TestCompareWarehouseStateReportsPartialMissingGrants(t *testing.T) {
 	warehouseID := uuid.New()
 	grantWant := chaccess.Grant{Database: "analytics", Table: "events"}
@@ -1228,6 +1259,7 @@ func TestCompareWarehouseStateReportsPartialMissingGrants(t *testing.T) {
 		Roles: map[string]chaccess.RoleState{
 			"role_want": {Grants: map[chaccess.Grant]struct{}{grantWant: {}}},
 		},
+		Dictionaries: map[chaccess.Grant]struct{}{grantWant: {}},
 	}, chaccess.ActualState{
 		Roles: map[string]map[chaccess.Grant]struct{}{
 			"role_want": {grantWant: {}},
