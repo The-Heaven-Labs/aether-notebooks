@@ -18,11 +18,14 @@ func grantSet(gs ...Grant) map[Grant]struct{} {
 }
 
 // fullPrivSet expands object grants into the modern bundle's (object,
-// privilege) pairs, the shape ActualState carries after introspection.
+// privilege) pairs, the shape ActualState carries after introspection. The
+// dictionary bundle is the widest set a server can report, so it is the right
+// simulation for "the server granted everything".
 func fullPrivSet(gs ...Grant) map[GrantPrivilege]struct{} {
-	m := make(map[GrantPrivilege]struct{}, len(gs)*3)
+	bundle := PrivilegeModeFull.BundleFor(KindDictionary)
+	m := make(map[GrantPrivilege]struct{}, len(gs)*len(bundle))
 	for _, x := range gs {
-		for _, p := range PrivilegeModeFull.Bundle() {
+		for _, p := range bundle {
 			m[GrantPrivilege{Grant: x, Access: p}] = struct{}{}
 		}
 	}
@@ -56,12 +59,49 @@ func TestStatementsCreateRoleUserAndGrants(t *testing.T) {
 	require.Empty(t, skipped)
 	require.Equal(t, []string{
 		"CREATE ROLE IF NOT EXISTS `aether_g_aaa`",
-		"GRANT SELECT, dictGet, SHOW DICTIONARIES ON `db1`.`t1` TO `aether_g_aaa`",
-		"GRANT SELECT, dictGet, SHOW DICTIONARIES ON `db1`.`t2` TO `aether_g_aaa`",
+		"GRANT SELECT ON `db1`.`t1` TO `aether_g_aaa`",
+		"GRANT SELECT ON `db1`.`t2` TO `aether_g_aaa`",
 		"CREATE USER IF NOT EXISTS `aether_u_bbb` IDENTIFIED WITH sha256_password BY 'Ae1_x' GRANTEES NONE",
 		"GRANT `aether_g_aaa` TO `aether_u_bbb`",
 		"SET DEFAULT ROLE ALL TO `aether_u_bbb`",
 	}, stmts)
+}
+
+func TestStatementsUsesPerObjectBundle(t *testing.T) {
+	d := DesiredState{
+		Roles: map[string]RoleState{
+			"aether_g_aaa": {Grants: grantSet(g("db1", "t1"), g("db1", "d1"))},
+		},
+		Dictionaries: grantSet(g("db1", "d1")),
+	}
+	stmts, skipped := Statements(d, ActualState{}, PrivilegeModeFull)
+	require.Empty(t, skipped)
+	require.Contains(t, stmts, "GRANT SELECT ON `db1`.`t1` TO `aether_g_aaa`")
+	require.Contains(t, stmts,
+		"GRANT SELECT, dictGet, SHOW DICTIONARIES ON `db1`.`d1` TO `aether_g_aaa`")
+}
+
+func TestStatementsRepairsOnlyMissingPrivileges(t *testing.T) {
+	d := DesiredState{
+		Roles: map[string]RoleState{
+			"aether_g_aaa": {Grants: grantSet(g("db1", "t1"), g("db1", "d1"))},
+		},
+		Dictionaries: grantSet(g("db1", "d1")),
+	}
+	a := ActualState{
+		Roles: map[string]map[Grant]struct{}{"aether_g_aaa": {}},
+		RolePrivileges: map[string]map[GrantPrivilege]struct{}{
+			"aether_g_aaa": {
+				{Grant: g("db1", "t1"), Access: AccessSelect}: {},
+				{Grant: g("db1", "d1"), Access: AccessSelect}: {},
+			},
+		},
+	}
+	stmts, skipped := Statements(d, a, PrivilegeModeFull)
+	require.Empty(t, skipped)
+	require.Equal(t, []string{
+		"GRANT dictGet, SHOW DICTIONARIES ON `db1`.`d1` TO `aether_g_aaa`",
+	}, stmts, "a table with SELECT produces no statement; a dictionary repairs the missing privileges")
 }
 
 func TestStatementsRevokeExtrasAndDropOrphans(t *testing.T) {
@@ -98,22 +138,23 @@ func TestStatementsRevokeExtrasAndDropOrphans(t *testing.T) {
 		"a fully granted role must produce no GRANT statement")
 }
 
-func TestStatementsRepairsMissingBundlePrivileges(t *testing.T) {
+func TestStatementsRepairsMissingDictionaryPrivileges(t *testing.T) {
 	d := DesiredState{
 		Roles: map[string]RoleState{
-			"aether_g_aaa": {Grants: grantSet(g("db1", "t1"))},
+			"aether_g_aaa": {Grants: grantSet(g("db1", "d1"))},
 		},
+		Dictionaries: grantSet(g("db1", "d1")),
 	}
 	a := ActualState{
 		Roles: map[string]map[Grant]struct{}{"aether_g_aaa": {}},
 		RolePrivileges: map[string]map[GrantPrivilege]struct{}{
-			"aether_g_aaa": {{Grant: g("db1", "t1"), Access: AccessSelect}: {}},
+			"aether_g_aaa": {{Grant: g("db1", "d1"), Access: AccessSelect}: {}},
 		},
 	}
 	stmts, skipped := Statements(d, a, PrivilegeModeFull)
 	require.Empty(t, skipped)
 	require.Equal(t, []string{
-		"GRANT dictGet, SHOW DICTIONARIES ON `db1`.`t1` TO `aether_g_aaa`",
+		"GRANT dictGet, SHOW DICTIONARIES ON `db1`.`d1` TO `aether_g_aaa`",
 	}, stmts, "only the missing privileges are granted, in canonical order")
 }
 
@@ -150,20 +191,20 @@ func TestStatementsPartialObjectRevokedAsObservedPrivileges(t *testing.T) {
 
 func TestStatementsRepairsMissingUserDirectBundle(t *testing.T) {
 	d := DesiredState{Users: map[string]UserState{
-		"aether_u_bbb": {Password: "Ae1_x", DirectGrants: grantSet(g("db1", "t1"))},
-	}}
+		"aether_u_bbb": {Password: "Ae1_x", DirectGrants: grantSet(g("db1", "d1"))},
+	}, Dictionaries: grantSet(g("db1", "d1"))}
 	a := ActualState{Users: map[string]UserActual{
 		"aether_u_bbb": {
 			DefaultRolesAll: true,
 			DirectPrivileges: map[GrantPrivilege]struct{}{
-				{Grant: g("db1", "t1"), Access: AccessSelect}: {},
+				{Grant: g("db1", "d1"), Access: AccessSelect}: {},
 			},
 		},
 	}}
 	stmts, skipped := Statements(d, a, PrivilegeModeFull)
 	require.Empty(t, skipped)
 	require.Equal(t, []string{
-		"GRANT dictGet, SHOW DICTIONARIES ON `db1`.`t1` TO `aether_u_bbb`",
+		"GRANT dictGet, SHOW DICTIONARIES ON `db1`.`d1` TO `aether_u_bbb`",
 	}, stmts)
 }
 
@@ -189,6 +230,7 @@ func TestStatementsMixedRepairAndRevokeInOnePlan(t *testing.T) {
 		Roles: map[string]RoleState{
 			"aether_g_aaa": {Grants: grantSet(g("db1", "keep"))},
 		},
+		Dictionaries: grantSet(g("db1", "keep")),
 	}
 	a := ActualState{
 		Roles: map[string]map[Grant]struct{}{"aether_g_aaa": {}},
@@ -369,7 +411,7 @@ func TestStatementsSkipsUnquotableCatalogNames(t *testing.T) {
 		},
 	}
 	stmts, skipped := Statements(d, ActualState{}, PrivilegeModeFull)
-	require.Contains(t, stmts, "GRANT SELECT, dictGet, SHOW DICTIONARIES ON `db1`.`ok` TO `aether_g_aaa`")
+	require.Contains(t, stmts, "GRANT SELECT ON `db1`.`ok` TO `aether_g_aaa`")
 	require.Equal(t, []string{"db1.my table"}, skipped)
 }
 

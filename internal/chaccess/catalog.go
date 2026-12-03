@@ -14,6 +14,51 @@ type CatalogTable struct {
 	Table    string
 }
 
+// LoadDictionaries enumerates the dictionaries visible to the provisioner.
+// Aether keys grants by object name, so this observation is what lets the
+// planner choose the dictionary privilege bundle for the right objects.
+func LoadDictionaries(ctx context.Context, conn clickhouse.Conn) (map[Grant]struct{}, error) {
+	rows, err := conn.Query(ctx, `SELECT database, name FROM system.dictionaries`)
+	if err != nil {
+		return nil, fmt.Errorf("query system.dictionaries: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[Grant]struct{})
+	for rows.Next() {
+		var g Grant
+		if err := rows.Scan(&g.Database, &g.Table); err != nil {
+			return nil, fmt.Errorf("scan system.dictionaries: %w", err)
+		}
+		out[g] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read system.dictionaries: %w", err)
+	}
+	return out, nil
+}
+
+// nonGrantableSystemTables lists system tables whose SELECT cannot be
+// delegated by a regular administrator on common deployments:
+// system.zookeeper is restricted on managed services and system.symbols
+// requires the global INTROSPECTION privilege. Offering them as warehouse
+// grants makes the whole reconcile fail, so they are hidden from the catalog
+// and rejected at write time. Extend this list when a deployment reports
+// another undelegatable table.
+var nonGrantableSystemTables = map[string]struct{}{
+	"zookeeper": {},
+	"symbols":   {},
+}
+
+// IsGrantableObject reports whether Aether can manage a grant for the object.
+func IsGrantableObject(database, table string) bool {
+	if database != "system" {
+		return true
+	}
+	_, blocked := nonGrantableSystemTables[table]
+	return !blocked
+}
+
 // LoadCatalogTables enumerates grantable catalog objects from system.tables.
 // It is the raw snapshot source for the new-tables inbox: no per-subject
 // filtering happens here, and names that cannot be represented as grant

@@ -918,6 +918,13 @@ func (s *Server) handleConnectorSchema(w http.ResponseWriter, r *http.Request) {
 	// stay unrecorded.
 	s.recordConnectorSuccess(ctx, claims.OrgID, connID)
 
+	// Hide objects no warehouse provisioner can delegate before any other
+	// filter, so the grant picker never offers them and a schema read cannot
+	// reintroduce them as candidates.
+	if string(connType) == "clickhouse" {
+		schema.Tables = filterGrantableSchemaTables(schema.Tables)
+	}
+
 	// Filter by database if specified
 	if db := r.URL.Query().Get("database"); db != "" {
 		var filtered []executor.TableInfo

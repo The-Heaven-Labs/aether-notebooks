@@ -37,13 +37,13 @@ func sortedGrantKeys[V any](m map[Grant]V) []Grant {
 }
 
 // Statements returns an ordered, idempotent DDL plan that moves ClickHouse
-// from a to d. Every granted object receives mode's privilege bundle
-// (modern: SELECT, dictGet, SHOW DICTIONARIES; legacy: SELECT). Statements
-// are grouped per object and list exactly the privileges being added or
-// removed. Generated identities are validated/quoted (a failure is an
-// internal invariant violation and panics); catalog names and observed
-// identity names that cannot be quoted are reported in skipped and omitted
-// from the plan.
+// from a to d. Each granted object receives the bundle for its kind (tables
+// and views: SELECT; dictionaries: SELECT, dictGet, SHOW DICTIONARIES under
+// modern mode). Statements are grouped per object and list exactly the
+// privileges being added or removed. Generated identities are
+// validated/quoted (a failure is an internal invariant violation and panics);
+// catalog names and observed identity names that cannot be quoted are
+// reported in skipped and omitted from the plan.
 //
 // Ordering matters: roles are created before they are granted, orphan role
 // drops come last (ClickHouse rejects REVOKE ... FROM user for a role that
@@ -58,7 +58,7 @@ func Statements(d DesiredState, a ActualState, mode PrivilegeMode) (out []string
 		}
 		target := mustQuote(ident)
 		actualPrivs := a.RolePrivileges[ident]
-		out = append(out, grantStatements(rs.Grants, actualPrivs, mode, target, &skipped)...)
+		out = append(out, grantStatements(rs.Grants, actualPrivs, mode, d.Dictionaries, target, &skipped)...)
 		out = append(out, revokeStatements(actualPrivs, rs.Grants, target, &skipped)...)
 	}
 
@@ -102,7 +102,7 @@ func Statements(d DesiredState, a ActualState, mode PrivilegeMode) (out []string
 			out = append(out, fmt.Sprintf("SET DEFAULT ROLE ALL TO %s", mustQuote(ident)))
 		}
 		target := mustQuote(ident)
-		out = append(out, grantStatements(us.DirectGrants, actual.DirectPrivileges, mode, target, &skipped)...)
+		out = append(out, grantStatements(us.DirectGrants, actual.DirectPrivileges, mode, d.Dictionaries, target, &skipped)...)
 		out = append(out, revokeStatements(actual.DirectPrivileges, us.DirectGrants, target, &skipped)...)
 	}
 
@@ -149,11 +149,11 @@ func tryQuoteIdent(name string) (string, bool) {
 }
 
 // grantStatements emits one GRANT per desired object whose observed
-// privileges do not cover mode's bundle. The statement lists exactly the
-// missing privileges in canonical order, so a partial repair never touches
-// privileges that are already correct. Unquotable names are skipped.
-func grantStatements(desired map[Grant]struct{}, actual map[GrantPrivilege]struct{}, mode PrivilegeMode, target string, skipped *[]string) []string {
-	bundle := mode.Bundle()
+// privileges do not cover the bundle for that object's kind. The statement
+// lists exactly the missing privileges in canonical order, so a partial
+// repair never touches privileges that are already correct. Unquotable names
+// are skipped.
+func grantStatements(desired map[Grant]struct{}, actual map[GrantPrivilege]struct{}, mode PrivilegeMode, dictionaries map[Grant]struct{}, target string, skipped *[]string) []string {
 	var out []string
 	for _, gr := range sortedGrants(desired) {
 		qdb, err1 := QuoteObjectIdent(gr.Database)
@@ -163,7 +163,7 @@ func grantStatements(desired map[Grant]struct{}, actual map[GrantPrivilege]struc
 			continue
 		}
 		var missing []string
-		for _, p := range bundle {
+		for _, p := range mode.BundleFor(kindOf(gr, dictionaries)) {
 			if _, ok := actual[GrantPrivilege{Grant: gr, Access: p}]; !ok {
 				missing = append(missing, string(p))
 			}

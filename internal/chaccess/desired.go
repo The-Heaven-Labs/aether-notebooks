@@ -27,6 +27,24 @@ type UserState struct {
 type DesiredState struct {
 	Roles map[string]RoleState
 	Users map[string]UserState
+	// Dictionaries is the set of granted objects that are ClickHouse
+	// dictionaries. Grants absent from the set are treated as tables or views.
+	// The reconcile fills it from the provisioner catalog before planning DDL;
+	// a nil set means every object is a table.
+	Dictionaries map[Grant]struct{}
+}
+
+// KindOf returns the object kind that selects g's privilege bundle.
+func (d DesiredState) KindOf(g Grant) ObjectKind {
+	return kindOf(g, d.Dictionaries)
+}
+
+// kindOf reports whether g needs the dictionary bundle.
+func kindOf(g Grant, dictionaries map[Grant]struct{}) ObjectKind {
+	if _, ok := dictionaries[g]; ok {
+		return KindDictionary
+	}
+	return KindTable
 }
 
 // UserActual is the observed state of one ClickHouse user. DirectGrants is

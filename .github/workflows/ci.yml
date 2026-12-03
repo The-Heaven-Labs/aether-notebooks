@@ -65,11 +65,14 @@ jobs:
       # never sets, so this fetches what vet/test actually need.
       - run: go list -deps -test ./... > /dev/null
       - run: go vet ./...
-      - run: go test -timeout 3m ./internal/api/... ./internal/agent/... ./internal/executor/... ./internal/database/... ./internal/dashboarddoc/... -v -count=1 -p 1
+      # The integration suite runs close to three minutes on slower runners
+      # and has timed out on main. Keep headroom so cumulative slowness does
+      # not fail an otherwise green run; a real hang still trips the timeout.
+      - run: go test -timeout 6m ./internal/api/... ./internal/agent/... ./internal/executor/... ./internal/database/... ./internal/dashboarddoc/... -v -count=1 -p 1
         env:
           AETHER_DATABASE_URL: postgres://aether:aether_dev@localhost:5432/aether?sslmode=disable
           AETHER_REDIS_URL: redis://localhost:6379
-      - run: go test -timeout 3m ./internal/audit/... ./internal/auth/... ./internal/cache/... ./internal/crypto/... ./internal/scheduler/... ./internal/sso/... -v -count=1
+      - run: go test -timeout 6m ./internal/audit/... ./internal/auth/... ./internal/cache/... ./internal/crypto/... ./internal/scheduler/... ./internal/sso/... -v -count=1
 
 
   frontend:

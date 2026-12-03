@@ -551,3 +551,15 @@ func TestConnectorSchemaCrossOrgIsolation(t *testing.T) {
 		"org A's hidden pattern must not hide org B's tables")
 	require.True(t, gotB[database+".orgb_only"])
 }
+
+func TestFilterGrantableSchemaTables(t *testing.T) {
+	in := []executor.TableInfo{
+		{Schema: "system", Name: "zookeeper"},
+		{Schema: "system", Name: "query_log"},
+		{Schema: "analytics", Name: "symbols"},
+	}
+	require.Equal(t, []executor.TableInfo{
+		{Schema: "system", Name: "query_log"},
+		{Schema: "analytics", Name: "symbols"},
+	}, filterGrantableSchemaTables(in))
+}

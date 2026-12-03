@@ -496,6 +496,10 @@ func (s *Server) handleCreateWarehouseGrant(w http.ResponseWriter, r *http.Reque
 		writeGrantValidationError(w, err)
 		return
 	}
+	if !chaccess.IsGrantableObject(req.Database, req.Table) {
+		writeError(w, http.StatusBadRequest, "table cannot be granted by the warehouse provisioner")
+		return
+	}
 	subjectID, err := s.validateGrantSubject(ctx, claims.OrgID, req.SubjectType, req.SubjectID)
 	if err != nil {
 		writeGrantValidationError(w, err)

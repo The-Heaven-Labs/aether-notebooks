@@ -152,3 +152,12 @@ func TestWarehouseProvisionerTestResultJSONShape(t *testing.T) {
 		require.Contains(t, step, "ok")
 	}
 }
+
+func TestTestUserPasswordMeetsComplexityProfiles(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		pw, err := testUserPassword()
+		require.NoError(t, err)
+		require.Regexp(t, `^Ae1_[0-9a-f]{64}$`, pw,
+			"the self-test password must carry an uppercase character and a special character")
+	}
+}
