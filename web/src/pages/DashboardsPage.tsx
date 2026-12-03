@@ -15,6 +15,8 @@ import { Bookmark, LayoutGrid, List, LayoutDashboard, Pencil, Trash2 } from 'luc
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { TOUR_ANCHOR } from '../onboarding/anchors'
 import { readTourReplay } from '../onboarding/replay'
+import { useTours } from '../onboarding/TourProvider'
+import { useStarterDashboard } from '../onboarding/useStarterDashboard'
 
 const fmtDate = (d: string) => {
   const date = new Date(d)
@@ -61,20 +63,31 @@ export function DashboardsPage() {
     queryFn: () => api.get<Dashboard[]>('/api/v1/dashboards'),
   })
 
-  // The Dashboards tour lives in the editor, not the list. A Guides replay (or
-  // a `?tour=dashboards` deep link) lands here first, so open the most recent
-  // dashboard; its editor's useTourAutoStart then consumes the pending replay
-  // and starts the tour.
+  // The Dashboards tour lives in the editor and runs on a functional sample
+  // dashboard (metric, bar, and line widgets over the demo data). A Guides
+  // replay, a `?tour=dashboards` deep link, or the tour's first auto-start
+  // opens that dashboard; its editor's useTourAutoStart then starts the tour.
+  const { canAutoStart } = useTours()
+  const { open: openStarterDashboard } = useStarterDashboard()
+  const starterAttempted = useRef(false)
   useEffect(() => {
-    if (isLoading || dashboards.length === 0) return
-    const open = () => {
-      if (readTourReplay() !== 'dashboards') return
-      navigate(`/dashboards/${dashboards[0].id}`)
+    if (isLoading) return
+    const openIfWanted = () => {
+      if (starterAttempted.current) return
+      if (readTourReplay() !== 'dashboards' && !canAutoStart('dashboards')) return
+      starterAttempted.current = true
+      void openStarterDashboard()
     }
-    open()
-    window.addEventListener('aether:tour-replay', open)
-    return () => window.removeEventListener('aether:tour-replay', open)
-  }, [dashboards, isLoading, navigate])
+    openIfWanted()
+    // A replay can arrive after this page mounted (a deep link processed by
+    // TourHost, or the Guides menu on this page), where no dependency changes.
+    const onReplay = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== 'dashboards') return
+      openIfWanted()
+    }
+    window.addEventListener('aether:tour-replay', onReplay)
+    return () => window.removeEventListener('aether:tour-replay', onReplay)
+  }, [canAutoStart, isLoading, openStarterDashboard])
 
   const {
     ids: favoriteIds,
