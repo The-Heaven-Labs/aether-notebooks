@@ -58,9 +58,13 @@ export function tourReplayPath(id: TourId, doc: OnboardingDoc | undefined): stri
       return '/connectors'
     case 'dashboards':
       return '/dashboards'
-    // Anchored inside a surface the user opens: a Permissions panel or the
-    // agent panel. Navigating would only produce centered cards.
+    // The Sharing tour lives inside a Permissions panel: land on a notebook so
+    // the page can open the panel and consume the replay. Without a notebook
+    // there is no surface to land on.
     case 'sharing':
+      return doc?.starter_notebook_id ? `/notebooks/${doc.starter_notebook_id}` : null
+    // Anchored inside the agent panel, which is available on every page: the
+    // shell opens it in response to the replay announcement.
     case 'agents':
       return null
   }

@@ -22,6 +22,7 @@ import { ConnectorSelector } from '../components/ConnectorSelector'
 import { TOUR_ANCHOR } from '../onboarding/anchors'
 import { emitTourEvent } from '../onboarding/events'
 import { useTourAutoStart } from '../onboarding/useTourAutoStart'
+import { readTourReplay } from '../onboarding/replay'
 
 // Panels that only appear on demand: load them when opened instead of with
 // the notebook page.
@@ -1300,6 +1301,23 @@ export function NotebookPage() {
   // decision (unseen or resumable, kill switch, no active tour); `activeRef`
   // there makes the redirect's force start and this hook idempotent together.
   useTourAutoStart('notebook', !isLoading && localCells.length > 0)
+
+  // The Sharing tour lives inside the Permissions panel. A Guides replay
+  // announces the intent, so open the panel here; PermissionsPanel's
+  // useTourAutoStart then consumes the pending replay and starts the tour.
+  useEffect(() => {
+    if (!notebook) return
+    const openForReplay = () => setShowPermissions(true)
+    // A replay requested before this page mounted (the menu navigated here)
+    // left only the sessionStorage flag; honour it once the notebook exists.
+    if (readTourReplay() === 'sharing') openForReplay()
+    const onReplay = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== 'sharing') return
+      openForReplay()
+    }
+    window.addEventListener('aether:tour-replay', onReplay)
+    return () => window.removeEventListener('aether:tour-replay', onReplay)
+  }, [notebook])
 
   // The notebook tour's add-cell anchor sits after the first code cell, so
   // "add a cell" inserts beside the example instead of above the intro (which
