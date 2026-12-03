@@ -51,7 +51,7 @@ export function TwoPanelLayout({ leftPanel, rightPanel, leftWidth = 240 }: TwoPa
         <button
           style={{
             position: 'absolute',
-            left: collapsed ? -7 : leftWidth - 7,
+            left: collapsed ? 0 : leftWidth - 7,
             top: '50%',
             transform: 'translateY(-50%)',
             background: 'var(--bg-card)',
