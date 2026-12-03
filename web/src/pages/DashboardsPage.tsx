@@ -61,13 +61,19 @@ export function DashboardsPage() {
     queryFn: () => api.get<Dashboard[]>('/api/v1/dashboards'),
   })
 
-  // The Dashboards tour lives in the editor, not the list. A Guides replay
-  // lands here first, so open the most recent dashboard; its editor's
-  // useTourAutoStart then consumes the pending replay and starts the tour.
+  // The Dashboards tour lives in the editor, not the list. A Guides replay (or
+  // a `?tour=dashboards` deep link) lands here first, so open the most recent
+  // dashboard; its editor's useTourAutoStart then consumes the pending replay
+  // and starts the tour.
   useEffect(() => {
     if (isLoading || dashboards.length === 0) return
-    if (readTourReplay() !== 'dashboards') return
-    navigate(`/dashboards/${dashboards[0].id}`)
+    const open = () => {
+      if (readTourReplay() !== 'dashboards') return
+      navigate(`/dashboards/${dashboards[0].id}`)
+    }
+    open()
+    window.addEventListener('aether:tour-replay', open)
+    return () => window.removeEventListener('aether:tour-replay', open)
   }, [dashboards, isLoading, navigate])
 
   const {
