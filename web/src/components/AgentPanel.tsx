@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
-import { Send, Loader2, History, Copy, Check, Square, X, Share2 } from 'lucide-react'
+import { Send, Loader2, Copy, Check, Square, X, Share2, Plus, MessageSquare } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
@@ -40,6 +40,10 @@ interface AgentPanelProps {
   /** Called whenever the active session changes, so /chats/:id can keep the
    * address bar pointing at the open chat. */
   onSessionChange?: (sessionId: string) => void
+  /** A notebook-chat row asked to continue this session (opened from the
+   * notebook Chats drawer). The panel switches to notebook scope if needed. */
+  resumeRequest?: { id: string; agentId?: string; notebookId?: string } | null
+  onResumeHandled?: () => void
 }
 
 import { getWsUrl } from '../config'
@@ -47,7 +51,8 @@ const WS_URL = getWsUrl() + '/api/v1/ws/agents/'
 const LAST_AGENT_KEY = 'aether:lastAgentId'
 const LAST_SESSION_KEY = 'aether:lastSessionId'
 const CHAT_STATE_KEY = 'aether:agentChat:'
-const DRAFT_KEY = 'aether:agentChatDraft:__global__'
+const DRAFT_KEY = 'aether:agentChatDraft:'
+const SCOPE_KEY = 'aether:agentScope'
 
 // Intentionally closed sockets must not trigger the reconnect loop. The flag
 // lives on the socket itself so a socket opened later still reconnects after a
@@ -342,22 +347,40 @@ interface AgentChatState {
   modelConfigId?: string
 }
 
-export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, onMinimize, onDock, docked, variant = 'panel', initialSessionId, onSessionChange }: AgentPanelProps) {
+export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, onMinimize, onDock, docked, variant = 'panel', initialSessionId, onSessionChange, resumeRequest, onResumeHandled }: AgentPanelProps) {
   const pageMode = variant === 'page'
+  // Chat scope. A notebook page defaults to its own chat; the user can flip to
+  // the global chat and that preference sticks. Surfaces without a notebook
+  // (the full-page chat, dashboards, Files) always use the global scope.
+  const [scopePreference, setScopePreference] = useState<'notebook' | 'global'>(() => {
+    try {
+      const saved = localStorage.getItem(SCOPE_KEY)
+      if (saved === 'notebook' || saved === 'global') return saved
+    } catch { /* ignore */ }
+    return 'notebook'
+  })
+  const scope: 'notebook' | 'global' = notebookId ? scopePreference : 'global'
+  const scopeSuffix = scope === 'notebook' && notebookId ? `nb:${notebookId}` : '__global__'
+  // Global keys keep their original names so existing chats still restore.
+  const lastSessionKey = scope === 'global' ? LAST_SESSION_KEY : `${LAST_SESSION_KEY}:${scopeSuffix}`
+  const chatStateKey = CHAT_STATE_KEY + scopeSuffix
+  const draftKey = DRAFT_KEY + scopeSuffix
   const [agents, setAgents] = useState<Agent[]>([])
   const [selectedAgent, setSelectedAgent] = useState<Agent | null>(null)
   const [_sessionId, _setSessionId] = useState<string | null>(null)
   const setSessionId = useCallback((sid: string | null) => {
     sessionIdRef.current = sid
-    if (sid) localStorage.setItem(LAST_SESSION_KEY, sid)
+    try {
+      if (sid) localStorage.setItem(lastSessionKey, sid)
+      else localStorage.removeItem(lastSessionKey)
+    } catch { /* ignore */ }
     _setSessionId(sid)
-  }, [])
+  }, [lastSessionKey])
   const [messages, setMessages] = useState<ChatMessage[]>([])
-  const chatStateKey = CHAT_STATE_KEY + '__global__'
   const [tasks, setTasks] = useState<AgentTaskItem[]>([])
   const [sessionTitle, setSessionTitle] = useState<string | null>(null)
   const sessionSharing = useSessionSharing()
-  const [input, setInput] = useState(() => { try { return localStorage.getItem(DRAFT_KEY) || '' } catch { return '' } })
+  const [input, setInput] = useState(() => { try { return localStorage.getItem(draftKey) || '' } catch { return '' } })
   const [isStreaming, setIsStreaming] = useState(false)
   const [hasCompacted, setHasCompacted] = useState(false)
   const [currentStreamingText, setCurrentStreamingText] = useState('')
@@ -595,6 +618,14 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
   const resizeRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const selectedAgentRef = useRef<Agent | null>(null)
+  const agentsRef = useRef<Agent[]>([])
+  agentsRef.current = agents
+  // The scope key that already got its automatic "start a chat" attempt, so an
+  // agents refetch cannot create a second empty session for the same scope.
+  const autoStartedScopeRef = useRef<string | null>(null)
+  // The last scope this panel attached a socket for; used to close the previous
+  // notebook's connection when the user navigates between notebooks.
+  const lastScopeRef = useRef<string>(scopeSuffix)
   const lastScrollTimeRef = useRef(0)
   const prevScrollHeightRef = useRef(0)
   const isProgrammaticScrollRef = useRef(false)
@@ -708,68 +739,97 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
   }, [pageContext])
 
   useEffect(() => {
-    // Page mode owns its connection lifecycle via the initialSessionId effect;
-    // registering this cleanup would close the page's WebSocket on any agents
-    // reload with nothing to reconnect it.
-    if (initialSessionId) return
-    if (!selectedAgent && agents.length > 0 && !isLoadingAgents) {
-      const savedState = loadChatState()
-      const lastSessionId = localStorage.getItem(LAST_SESSION_KEY)
+    // Page mode owns its connection lifecycle via the initialSessionId effect.
+    if (initialSessionId || isLoadingAgents) return
+    const availableAgents = agentsRef.current
+    if (availableAgents.length === 0) return
 
-      // 1) Full restore: saved state with matching agent + messages
-      if (savedState && savedState.messages && savedState.messages.length > 0) {
-        const agent = agents.find((a) => a.id === savedState.agentId)
-        if (agent) {
-          setSelectedAgent(agent)
-          setSessionId(savedState.sessionId)
-          setMessages(savedState.messages)
-          setTasks(savedState.tasks || [])
-          if (savedState.totalTokens) setTotalTokens(savedState.totalTokens)
-          if (savedState.contextWindow) setContextWindow(savedState.contextWindow)
-          if (savedState.sessionUsage) setSessionUsage(savedState.sessionUsage)
-          if (savedState.hasCompacted) setHasCompacted(true)
-          forceScrollRef.current = true
-          connectWebSocket(savedState.sessionId)
-          return
-        }
-      }
+    // Navigating to another notebook (or flipping scope) must not keep the
+    // previous notebook's socket alive: connectWebSocket would close it on the
+    // next restore anyway, but clearing here also handles a scope with no chat.
+    if (lastScopeRef.current !== scopeSuffix) {
+      lastScopeRef.current = scopeSuffix
+      sessionReqIdRef.current++
+      suppressSocketReconnect(wsRef.current)
+      try { wsRef.current?.close() } catch { /* ignore */ }
+      wsRef.current = null
+      // Drop the previous scope's transcript before restoring this one.
+      setSelectedAgent(null)
+      sessionIdRef.current = null
+      _setSessionId(null)
+      setMessages([])
+      setTasks([])
+      setSessionTitle(null)
+      setShowHistory(false)
+    }
 
-      // 2) Reconnect to last session even without saved messages
-      if (lastSessionId) {
-        // Use agent from saved state, or fall back to last used agent
-        const agentId = savedState?.agentId || localStorage.getItem(LAST_AGENT_KEY)
-        const agent = agents.find((a) => a.id === agentId)
-        if (agent) {
-          setSelectedAgent(agent)
-          setSessionId(lastSessionId)
-          setMessages([])
-          forceScrollRef.current = true
-          connectWebSocket(lastSessionId)
-          return
-        }
-      }
+    // A live session already connected to this scope is left alone.
+    if (sessionIdRef.current && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) return
 
-      // 3) Fallback: start a brand new session
-      const lastId = localStorage.getItem(LAST_AGENT_KEY)
-      if (lastId) {
-        const agent = agents.find((a) => a.id === lastId)
-        if (agent) {
-          startSession(agent)
-        }
+    const savedState = loadChatState()
+    const lastSessionId = localStorage.getItem(lastSessionKey)
+    const rememberedAgentID = selectedAgentRef.current?.id || localStorage.getItem(LAST_AGENT_KEY)
+    const fallbackAgent = availableAgents.find(a => a.id === rememberedAgentID) ?? availableAgents[0]
+
+    // 1) Full restore: saved state with matching agent + messages
+    if (savedState && savedState.messages && savedState.messages.length > 0) {
+      const agent = availableAgents.find((a) => a.id === savedState.agentId) ?? fallbackAgent
+      if (agent) {
+        setSelectedAgent(agent)
+        setSessionId(savedState.sessionId)
+        setMessages(savedState.messages)
+        setTasks(savedState.tasks || [])
+        if (savedState.totalTokens) setTotalTokens(savedState.totalTokens)
+        if (savedState.contextWindow) setContextWindow(savedState.contextWindow)
+        if (savedState.sessionUsage) setSessionUsage(savedState.sessionUsage)
+        if (savedState.hasCompacted) setHasCompacted(true)
+        forceScrollRef.current = true
+        connectWebSocket(savedState.sessionId)
+        return
       }
     }
-    return () => {
-      sessionReqIdRef.current++ // invalidate any in-flight startSession
-      if (reconnectTimerRef.current) {
-        clearTimeout(reconnectTimerRef.current)
-        reconnectTimerRef.current = null
+
+    // 2) Reconnect to last session even without saved messages
+    if (lastSessionId) {
+      const agent = availableAgents.find((a) => a.id === (savedState?.agentId || rememberedAgentID)) ?? fallbackAgent
+      if (agent) {
+        setSelectedAgent(agent)
+        setSessionId(lastSessionId)
+        setMessages([])
+        forceScrollRef.current = true
+        connectWebSocket(lastSessionId)
+        return
       }
-      suppressSocketReconnect(wsRef.current)
-      try { wsRef.current?.close() } catch {}
-      wsRef.current = null
+    }
+
+    // 3) This scope has no chat yet: start one so a notebook always opens onto
+    // its own conversation. `autoStartedScopeRef` makes that once per scope.
+    if (fallbackAgent && autoStartedScopeRef.current !== scopeSuffix) {
+      autoStartedScopeRef.current = scopeSuffix
+      setSelectedAgent(fallbackAgent)
+      void startSession(fallbackAgent)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agents, isLoadingAgents, initialSessionId])
+  }, [scopeSuffix, chatStateKey, lastSessionKey, isLoadingAgents, initialSessionId])
+
+  // Scope/notebook changes must not leak the previous chat's draft into the
+  // new one; each scope keeps its own composer draft.
+  useEffect(() => {
+    try { setInput(localStorage.getItem(draftKey) || '') } catch { setInput('') }
+  }, [draftKey])
+
+  // The panel unmounts when closed; drop its socket then (scope changes handle
+  // their own close above).
+  useEffect(() => () => {
+    sessionReqIdRef.current++
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current)
+      reconnectTimerRef.current = null
+    }
+    suppressSocketReconnect(wsRef.current)
+    try { wsRef.current?.close() } catch { /* ignore */ }
+    wsRef.current = null
+  }, [])
 
   // Page mode: the route owns the session id. Open it instead of the
   // localStorage restore path. ChatPage keeps the URL in sync afterwards, and
@@ -795,6 +855,21 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialSessionId, agents, isLoadingAgents])
 
+  // A notebook Chats drawer row asked to continue a session. Switch to the
+  // notebook scope first when needed (the next render resolves the request),
+  // then open it in place instead of the read-only viewer.
+  useEffect(() => {
+    if (!resumeRequest) return
+    if (resumeRequest.notebookId && notebookId === resumeRequest.notebookId && scope !== 'notebook') {
+      try { localStorage.setItem(SCOPE_KEY, 'notebook') } catch { /* ignore */ }
+      setScopePreference('notebook')
+      return
+    }
+    void resumeSession(resumeRequest.id, resumeRequest.agentId)
+    onResumeHandled?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resumeRequest, scope, notebookId])
+
   const loadChatState = (): AgentChatState | null => {
     try {
       const raw = localStorage.getItem(chatStateKey)
@@ -812,7 +887,7 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
 
   const clearChatState = () => {
     try { localStorage.removeItem(chatStateKey) } catch { /* ignore */ }
-    try { localStorage.removeItem(DRAFT_KEY) } catch {}
+    try { localStorage.removeItem(draftKey) } catch {}
     setSubagentTokens({})
     setHasCompacted(false)
     setSessionUsage(null)
@@ -1121,13 +1196,16 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
       setError('WebSocket connection failed')
       setIsStreaming(false)
     }
-  }, [notebookId, queryClient, scrollToCell, loadSessionUsage, pageMode])
+  }, [notebookId, chatStateKey, queryClient, scrollToCell, loadSessionUsage, pageMode])
 
   const startSession = async (agent: Agent) => {
     const reqId = ++sessionReqIdRef.current
+    // The notebook attachment follows the scope: a global chat opened from a
+    // notebook is standalone, while a notebook chat is linked to it.
+    const sessionNotebookID = scope === 'notebook' ? notebookId : undefined
     try {
       const res = await api.post<{ session_id: string; context_window?: number }>('/api/v1/agents/' + agent.id + '/session', {
-        notebook_id: notebookId || null,
+        notebook_id: sessionNotebookID || null,
         page_context: pageContext || (notebookId ? { type: 'notebook', id: notebookId } : null),
       })
       if (reqId !== sessionReqIdRef.current) return // stale — superseded by newer startSession
@@ -1186,7 +1264,17 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
       setError(null)
       if (formatted.some((m) => m.role === 'compaction')) setHasCompacted(true)
       const aid = agentIdForSave ?? selectedAgentRef.current?.id
-      if (aid) saveChatState(aid, sid, formatted, undefined)
+      if (aid) {
+        // A notebook chat list can expose sessions from several agents; follow
+        // the session's agent so the model controls match the transcript.
+        const agent = agents.find(a => a.id === aid)
+        if (agent) {
+          setSelectedAgent(agent)
+          selectedAgentRef.current = agent
+          try { localStorage.setItem(LAST_AGENT_KEY, aid) } catch { /* ignore */ }
+        }
+        saveChatState(aid, sid, formatted, undefined)
+      }
     } catch {
       setMessages([])
     }
@@ -1218,6 +1306,41 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
     suppressSocketReconnect(wsRef.current)
     try { wsRef.current?.close() } catch { /* already closed */ }
     wsRef.current = null
+  }
+
+  // The explicit start-over action: clear this scope's transcript and open a
+  // fresh session with the same agent (linked to the notebook in notebook
+  // scope). Kept separate from /new so the button works before the socket is
+  // connected.
+  const startNewChat = () => {
+    chatClearedRef.current = true
+    clearChatState()
+    try { localStorage.removeItem(lastSessionKey) } catch { /* ignore */ }
+    setMessages([])
+    setTasks([])
+    setSessionTitle(null)
+    setShowHistory(false)
+    closeWS()
+    sessionIdRef.current = null
+    _setSessionId(null)
+    const agent = selectedAgentRef.current
+    if (agent) void startSession(agent)
+  }
+
+  // Flip between the notebook's chat and the global chat. Each scope restores
+  // its own transcript; the choice is remembered for the next visit.
+  const changeScope = (next: 'notebook' | 'global') => {
+    if (next === scope) return
+    try { localStorage.setItem(SCOPE_KEY, next) } catch { /* ignore */ }
+    closeWS()
+    sessionIdRef.current = null
+    _setSessionId(null)
+    setSelectedAgent(null)
+    setMessages([])
+    setTasks([])
+    setSessionTitle(null)
+    setShowHistory(false)
+    setScopePreference(next)
   }
 
   const cancelExecution = () => {
@@ -1301,7 +1424,7 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
   const sendMessage = () => {
     const text = input
     setInput('')
-    try { localStorage.removeItem(DRAFT_KEY) } catch {}
+    try { localStorage.removeItem(draftKey) } catch {}
     sendText(text)
   }
 
@@ -1578,18 +1701,55 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
         style={{ borderBottom: '1px solid var(--border)', flexShrink: 0 }}
       />
 
+      {notebookId && !pageMode && !showHistory && (
+        <div style={styles.scopeBar} role="tablist" aria-label="Chat scope">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={scope === 'notebook'}
+            style={{ ...styles.scopeBtn, ...(scope === 'notebook' ? styles.scopeBtnActive : {}) }}
+            onClick={() => changeScope('notebook')}
+            title="Chats attached to this notebook — one conversation per notebook"
+          >
+            This notebook
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={scope === 'global'}
+            style={{ ...styles.scopeBtn, ...(scope === 'global' ? styles.scopeBtnActive : {}) }}
+            onClick={() => changeScope('global')}
+            title="The global assistant, not attached to a notebook"
+          >
+            Global
+          </button>
+        </div>
+      )}
+
       {showHistory && selectedAgent ? (
         <SessionHistory
           agentId={selectedAgent.id}
+          notebookId={scope === 'notebook' ? notebookId : undefined}
           onBack={() => setShowHistory(false)}
           onResumeSession={async (session) => {
             setShowHistory(false)
-            await resumeSession(session.id)
+            await resumeSession(session.id, session.agent_id)
           }}
         />
       ) : !selectedAgent ? (
         <div style={styles.agentSelect}>
           {error && <div style={styles.empty}>{error}</div>}
+          {!isLoadingAgents && agents.length > 0 && (
+            <>
+              <div style={styles.startTitle}>Start a chat</div>
+              <p style={styles.startBody}>
+                {scope === 'notebook'
+                  ? 'This chat stays attached to this notebook, so each notebook keeps its own conversation.'
+                  : 'The global assistant is available on every page and is not attached to a notebook.'}
+                {' '}Pick an agent to begin.
+              </p>
+            </>
+          )}
           {isLoadingAgents ? (
             <div style={styles.loading}>
               <Loader2 size={20} style={{ animation: 'spin 1s linear infinite' }} />
@@ -1685,33 +1845,41 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
                 setMessages([])
                 clearChatState()
               }}
+              title="Choose a different agent for this chat"
             >
-              Change
+              Change agent
             </button>
-            <div data-tour={TOUR_ANCHOR.agents.sessionActions} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div data-tour={TOUR_ANCHOR.agents.sessionActions} style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                style={styles.newChatBtn}
+                onClick={startNewChat}
+                title="Start a new chat in this scope"
+              >
+                <Plus size={13} /> New chat
+              </button>
+              <button
+                style={styles.historyBtn}
+                onClick={() => setShowHistory(true)}
+                title={scope === 'notebook' ? 'Chats in this notebook' : 'All chat history for this agent'}
+              >
+                <MessageSquare size={13} /> {scope === 'notebook' ? 'Chats' : 'History'}
+              </button>
               {_sessionId && (
                 <button
                   style={styles.historyBtn}
                   onClick={() => { if (_sessionId) void sessionSharing.open(_sessionId) }}
-                  title="Share this session"
+                  title="Share this chat"
                 >
-                  <Share2 size={14} />
+                  <Share2 size={13} /> Share
                 </button>
               )}
-              <button
-                style={styles.historyBtn}
-                onClick={() => setShowHistory(true)}
-                title="View chat history"
-              >
-                <History size={14} />
-              </button>
               <button
                 style={styles.historyBtn}
                 onClick={copyAsMarkdown}
                 title="Copy conversation as markdown"
                 disabled={messages.length === 0}
               >
-                {copied ? <Check size={14} style={{ color: 'var(--success, #10b981)' }} /> : <Copy size={14} />}
+                {copied ? <Check size={13} style={{ color: 'var(--success, #10b981)' }} /> : <Copy size={13} />} Copy
               </button>
             </div>
             <TokenUsageMeter
@@ -1734,7 +1902,7 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
               onSubagentSelect={(id) => { const el = document.querySelector('[data-main-scroll]'); mainScrollRef.current = el?.scrollTop || 0; subagentViewRef.current = id; setSubagentView(id); fetchSubagentMessages(id, setSubagentMessages, setSubagentLoading) }}
               emptyState={(
                 <div style={styles.emptyState}>
-                  {notebookId
+                  {scope === 'notebook'
                     ? 'Ask me anything about this notebook. I can read cells, create new ones, run queries, and make charts.'
                     : 'Ask me anything. I can help with notebooks, queries, analysis, and more.'}
                 </div>
@@ -1808,7 +1976,7 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
               onChange={(e) => {
                 const val = e.target.value
                 setInput(val)
-                try { localStorage.setItem(DRAFT_KEY, val) } catch {}
+                try { localStorage.setItem(draftKey, val) } catch {}
                 // Show picker for any / command, allow longer inputs for /skill: autocomplete
                 const isSkillCommand = val.toLowerCase().startsWith('/skill:')
                 setShowSlashPicker(val.startsWith('/') && (isSkillCommand || val.length <= 15))
@@ -2150,6 +2318,18 @@ const styles: Record<string, React.CSSProperties> = {
   agentSelect: {
     padding: 16,
   },
+  startTitle: {
+    fontSize: 14,
+    fontWeight: 600,
+    color: 'var(--text-primary)',
+    marginBottom: 4,
+  },
+  startBody: {
+    margin: '0 0 12px',
+    fontSize: 12,
+    lineHeight: 1.45,
+    color: 'var(--text-muted)',
+  },
   select: {
     width: '100%',
     padding: '10px 32px 10px 12px',
@@ -2175,6 +2355,32 @@ const styles: Record<string, React.CSSProperties> = {
     color: 'var(--text-muted)',
     fontSize: 13,
   },
+  scopeBar: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 2,
+    padding: '6px 12px',
+    borderBottom: '1px solid var(--border-light)',
+    background: 'var(--bg-primary)',
+    flexShrink: 0,
+  },
+  scopeBtn: {
+    flex: 1,
+    padding: '4px 8px',
+    fontSize: 11,
+    fontWeight: 500,
+    background: 'none',
+    border: '1px solid transparent',
+    borderRadius: 4,
+    color: 'var(--text-muted)',
+    cursor: 'pointer',
+  },
+  scopeBtnActive: {
+    background: 'var(--bg-secondary)',
+    borderColor: 'var(--border)',
+    color: 'var(--text-primary)',
+    fontWeight: 600,
+  },
   agentInfo: {
     display: 'flex',
     alignItems: 'center',
@@ -2184,6 +2390,19 @@ const styles: Record<string, React.CSSProperties> = {
     background: 'var(--bg-secondary)',
     justifyContent: 'flex-end',
     flexWrap: 'wrap',
+  },
+  newChatBtn: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 4,
+    fontSize: 11,
+    fontWeight: 600,
+    padding: '3px 8px',
+    background: 'var(--button-primary-bg)',
+    color: 'var(--button-primary-text)',
+    border: 'none',
+    borderRadius: 4,
+    cursor: 'pointer',
   },
   changeAgentBtn: {
     fontSize: 11,
@@ -2203,6 +2422,8 @@ const styles: Record<string, React.CSSProperties> = {
     color: 'var(--text-secondary)',
     display: 'flex',
     alignItems: 'center',
+    gap: 4,
+    fontSize: 11,
   },
   messageList: {
     flex: 1,

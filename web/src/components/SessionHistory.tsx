@@ -25,6 +25,8 @@ interface SessionMessage {
 
 interface SessionHistoryProps {
   agentId: string
+  /** When set, list the notebook's visible chats instead of all of the agent's. */
+  notebookId?: string
   onBack: () => void
   onResumeSession: (session: SessionSummary) => void
 }
@@ -34,7 +36,7 @@ function truncateSummary(content: string | undefined, max = 400): string {
   return content.length > max ? `${content.slice(0, max).trimEnd()}…` : content
 }
 
-export function SessionHistory({ agentId, onBack, onResumeSession }: SessionHistoryProps) {
+export function SessionHistory({ agentId, notebookId, onBack, onResumeSession }: SessionHistoryProps) {
   const [sessions, setSessions] = useState<SessionSummary[]>([])
   const [sharedSessions, setSharedSessions] = useState<SessionSummary[]>([])
   const [selectedSession, setSelectedSession] = useState<SessionSummary | null>(null)
@@ -51,19 +53,33 @@ export function SessionHistory({ agentId, onBack, onResumeSession }: SessionHist
     let cancelled = false
     setLoading(true)
     setError(null)
-    Promise.all([
-      api.get<SessionSummary[]>(`/api/v1/agents/${agentId}/sessions`),
-      api.get<SessionSummary[]>('/api/v1/sessions/shared').catch(() => []),
-    ])
+    // In notebook scope the notebook listing is the useful unit: it includes
+    // this user's chats across agents plus chats shared into the notebook.
+    const load = notebookId
+      ? api.get<SessionSummary[]>(`/api/v1/notebooks/${notebookId}/sessions`).then((all) => {
+          const list = all ?? []
+          return [
+            list.filter(s => s.shared !== true),
+            list.filter(s => s.shared === true),
+          ] as [SessionSummary[], SessionSummary[]]
+        })
+      : Promise.all([
+          api.get<SessionSummary[]>(`/api/v1/agents/${agentId}/sessions`),
+          api.get<SessionSummary[]>('/api/v1/sessions/shared').catch(() => []),
+        ]).then(([own, shared]) => [
+          (own ?? []).filter(s => !s.shared),
+          (shared ?? []).filter(s => s.shared !== false && s.agent_id === agentId),
+        ] as [SessionSummary[], SessionSummary[]])
+    load
       .then(([own, shared]) => {
         if (cancelled) return
-        setSessions((own ?? []).filter(s => !s.shared))
-        setSharedSessions((shared ?? []).filter(s => s.shared !== false && s.agent_id === agentId))
+        setSessions(own)
+        setSharedSessions(shared)
       })
       .catch(() => { if (!cancelled) setError('Failed to load sessions') })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [agentId])
+  }, [agentId, notebookId])
 
   const loadSession = async (session: SessionSummary) => {
     setSelectedSession(session)
@@ -177,18 +193,18 @@ export function SessionHistory({ agentId, onBack, onResumeSession }: SessionHist
         <button onClick={onBack} style={styles.backBtn}>
           <ArrowLeft size={14} /> Back to chat
         </button>
-        <span style={styles.headerTitle}>Chat History</span>
+        <span style={styles.headerTitle}>{notebookId ? 'Notebook chats' : 'Chat History'}</span>
       </div>
       <div style={styles.sessionList}>
         {loading ? (
           <div style={styles.loadingText}>Loading...</div>
         ) : sessions.length === 0 && sharedSessions.length === 0 ? (
-          <div style={styles.loadingText}>No past sessions</div>
+          <div style={styles.loadingText}>{notebookId ? 'No chats in this notebook yet' : 'No past sessions'}</div>
         ) : (
           <>
-            <div style={styles.sectionLabel}>My sessions</div>
+            <div style={styles.sectionLabel}>{notebookId ? 'In this notebook' : 'My sessions'}</div>
             {sessions.length === 0 ? (
-              <div style={styles.loadingText}>No past sessions</div>
+              <div style={styles.loadingText}>{notebookId ? 'No chats yet' : 'No past sessions'}</div>
             ) : (
               sessions.map((s) => (
                 <button key={s.id} style={styles.sessionItem} onClick={() => !editingTitle && loadSession(s)}>

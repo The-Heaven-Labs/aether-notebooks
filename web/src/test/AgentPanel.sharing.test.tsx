@@ -72,7 +72,8 @@ beforeEach(() => {
   vi.stubGlobal('WebSocket', MockWebSocket)
   // Boot straight into an existing session (path 2 of the restore effect).
   localStorage.setItem('aether:lastAgentId', 'a1')
-  localStorage.setItem('aether:lastSessionId', 's1')
+  // Notebook scope keys: the panel defaults to notebook scope for a notebook.
+  localStorage.setItem('aether:lastSessionId:nb:nb-1', 's1')
   server.use(
     http.get('/api/v1/agents', () => HttpResponse.json([AGENT])),
     http.get('/api/v1/model-configs', () => HttpResponse.json([])),
@@ -95,7 +96,7 @@ describe('AgentPanel session sharing', () => {
     renderPanel()
     await waitFor(() => expect(MockWebSocket.instances.length).toBeGreaterThan(0))
 
-    fireEvent.click(await screen.findByRole('button', { name: /Share this session/ }))
+    fireEvent.click(await screen.findByTitle('Share this chat'))
 
     const dialog = await screen.findByRole('dialog', { name: /permissions/i })
     const notebookSelect = await within(dialog).findByRole('combobox', { name: 'Notebook' })

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from 'react'
 import { useParams, Link, useNavigate, useLocation } from 'react-router-dom'
-import { ChevronsRight, ChevronLeft, Loader2, X, Check, GripVertical, Shield, Clock, Trash2, Globe, Pencil } from 'lucide-react'
+import { ChevronsRight, ChevronLeft, Loader2, X, Check, GripVertical, Shield, Clock, Trash2, Globe, Pencil, MessageSquare } from 'lucide-react'
 import { DndContext, closestCenter, PointerSensor, KeyboardSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
 import { SortableContext, verticalListSortingStrategy, useSortable, arrayMove, sortableKeyboardCoordinates } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
@@ -1503,6 +1503,18 @@ export function NotebookPage() {
           </div>
         </div>
         <div className="nbt-right">
+          {/* Notebook chats — the discoverable door to this notebook's agent
+              conversations. The View menu keeps the same toggle for muscle
+              memory, but the primary action lives here. */}
+          <button
+            type="button"
+            style={{ ...styles.schemaBtn, ...(showChats ? styles.schemaBtnActive : {}), display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            onClick={() => { setShowChats(v => !v); setViewOpen(false); setShareOpen(false) }}
+            aria-pressed={showChats}
+            title="Chats in this notebook"
+          >
+            <MessageSquare size={13} /> Chats
+          </button>
           {/* View dropdown */}
           <div
             style={{ position: 'relative' }}
@@ -1906,6 +1918,12 @@ export function NotebookPage() {
             <NotebookChats
               notebookId={id!}
               onOpenSession={openSessionViewer}
+              onResumeSession={(session) => {
+                setShowChats(false)
+                window.dispatchEvent(new CustomEvent('aether:resume-agent-session', {
+                  detail: { id: session.id, agentId: session.agent_id, notebookId: id! },
+                }))
+              }}
               onClose={() => setShowChats(false)}
               onNewChat={() => {
                 setShowChats(false)

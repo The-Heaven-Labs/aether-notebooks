@@ -75,8 +75,9 @@ function baseTokens(overrides: Record<string, unknown> = {}) {
 
 function seedSession(state: Record<string, unknown> | null) {
   localStorage.setItem('aether:lastAgentId', 'a1')
-  localStorage.setItem('aether:lastSessionId', 's1')
-  if (state) localStorage.setItem('aether:agentChat:__global__', JSON.stringify(state))
+  // The panel defaults to notebook scope when a notebook id is present.
+  localStorage.setItem('aether:lastSessionId:nb:nb-1', 's1')
+  if (state) localStorage.setItem('aether:agentChat:nb:nb-1', JSON.stringify(state))
 }
 
 function savedStateWithTokens(tokens: Record<string, unknown>, contextWindow: number) {
@@ -257,7 +258,7 @@ describe('AgentPanel context-first token meter', () => {
 
   it('clears the previous session meter when resuming another session', async () => {
     server.use(
-      http.get('/api/v1/agents/:agentId/sessions', () =>
+      http.get('/api/v1/notebooks/nb-1/sessions', () =>
         HttpResponse.json([
           {
             id: 's2',
@@ -286,7 +287,7 @@ describe('AgentPanel context-first token meter', () => {
     await renderPanel()
     expect(screen.getByText(/\(50%\)/)).toBeInTheDocument()
 
-    fireEvent.click(screen.getByTitle('View chat history'))
+    fireEvent.click(screen.getByTitle('Chats in this notebook'))
     fireEvent.click(await screen.findByRole('button', { name: /older session/ }))
     fireEvent.click(await screen.findByRole('button', { name: /resume/i }))
 

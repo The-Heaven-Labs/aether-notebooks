@@ -53,10 +53,16 @@ export function AppShell({ children, noPadding, bare }: Props) {
   const [showSearch, setShowSearch] = useState(false)
   const [showGlobalAgent, setShowGlobalAgent] = useState(() => {
     try {
+      const saved = localStorage.getItem('aether:agentOpen:__global__')
+      if (saved !== null) return saved === 'true'
+      // Older sessions only stored the docked flag; a docked panel was open.
       return localStorage.getItem('aether:agentDocked:__global__') === 'true'
     } catch { return false }
   })
-  const [globalAgentMinimized, setGlobalAgentMinimized] = useState(false)
+  const [globalAgentMinimized, setGlobalAgentMinimized] = useState(() => {
+    try { return localStorage.getItem('aether:agentMinimized:__global__') === 'true' } catch { return false }
+  })
+  const [agentResumeRequest, setAgentResumeRequest] = useState<{ id: string; agentId?: string; notebookId?: string } | null>(null)
   const [globalAgentDocked, setGlobalAgentDocked] = useState(() => {
     try {
       const saved = localStorage.getItem('aether:agentDocked:__global__')
@@ -230,12 +236,35 @@ export function AppShell({ children, noPadding, bare }: Props) {
       setGlobalAgentMinimized(false)
     }
     window.addEventListener('aether:new-agent-chat', handler)
-    return () => window.removeEventListener('aether:new-agent-chat', handler)
+    // A notebook Chats row asks to continue a specific session in the panel.
+    const resumeHandler = (event: Event) => {
+      if (isChatPage) return
+      const detail = (event as CustomEvent<{ id: string; agentId?: string; notebookId?: string }>).detail
+      if (!detail?.id) return
+      setAgentResumeRequest(detail)
+      setShowGlobalAgent(true)
+      setGlobalAgentMinimized(false)
+    }
+    window.addEventListener('aether:resume-agent-session', resumeHandler)
+    return () => {
+      window.removeEventListener('aether:new-agent-chat', handler)
+      window.removeEventListener('aether:resume-agent-session', resumeHandler)
+    }
   }, [isChatPage])
 
   useEffect(() => {
     localStorage.setItem('aether:agentPanelWidth:__global__', String(globalAgentWidth))
   }, [globalAgentWidth])
+
+  // Pages render their own AppShell, so a notebook navigation remounts it. The
+  // open/minimized state must survive that remount, otherwise the notebook's
+  // agent chat would vanish every time the user moves between notebooks.
+  useEffect(() => {
+    try { localStorage.setItem('aether:agentOpen:__global__', String(showGlobalAgent)) } catch { /* ignore */ }
+  }, [showGlobalAgent])
+  useEffect(() => {
+    try { localStorage.setItem('aether:agentMinimized:__global__', String(globalAgentMinimized)) } catch { /* ignore */ }
+  }, [globalAgentMinimized])
 
   useEffect(() => {
     setLayoutVersion(v => v + 1)
@@ -304,6 +333,8 @@ export function AppShell({ children, noPadding, bare }: Props) {
                 onMinimize={() => setGlobalAgentMinimized(true)}
                 onDock={() => { setGlobalAgentDocked(d => { const next = !d; try { localStorage.setItem('aether:agentDocked:__global__', String(next)) } catch {}; return next; }) }}
                 docked={globalAgentDocked}
+                resumeRequest={agentResumeRequest}
+                onResumeHandled={() => setAgentResumeRequest(null)}
               />
             </Suspense>
           </div>
