@@ -626,6 +626,9 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
   // The last scope this panel attached a socket for; used to close the previous
   // notebook's connection when the user navigates between notebooks.
   const lastScopeRef = useRef<string>(scopeSuffix)
+  // Guards against resolving the same external resume request twice when the
+  // caller does not clear the prop.
+  const handledResumeRef = useRef<string | null>(null)
   const lastScrollTimeRef = useRef(0)
   const prevScrollHeightRef = useRef(0)
   const isProgrammaticScrollRef = useRef(false)
@@ -860,11 +863,13 @@ export function AgentPanel({ notebookId, pageContext, width, onResize, onClose, 
   // then open it in place instead of the read-only viewer.
   useEffect(() => {
     if (!resumeRequest) return
+    if (handledResumeRef.current === resumeRequest.id) return
     if (resumeRequest.notebookId && notebookId === resumeRequest.notebookId && scope !== 'notebook') {
       try { localStorage.setItem(SCOPE_KEY, 'notebook') } catch { /* ignore */ }
       setScopePreference('notebook')
       return
     }
+    handledResumeRef.current = resumeRequest.id
     void resumeSession(resumeRequest.id, resumeRequest.agentId)
     onResumeHandled?.()
     // eslint-disable-next-line react-hooks/exhaustive-deps
