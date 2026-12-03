@@ -151,7 +151,7 @@ func (s *Server) runWarehouseProvisionerTest(ctx context.Context, warehouseID uu
 			return s.stepError(&result, "create user", fmt.Errorf("generate test suffix: %w", err))
 		}
 		testIdent = chaccess.IdentifierPrefix(warehouseID) + "test_" + suffix
-		password, err := randomHex(32)
+		password, err := testUserPassword()
 		if err != nil {
 			return s.stepError(&result, "create user", fmt.Errorf("generate test password: %w", err))
 		}
@@ -189,7 +189,7 @@ func (s *Server) runWarehouseProvisionerTest(ctx context.Context, warehouseID uu
 				// SanitizeCatalogTables already filters these, but skip defensively.
 				continue
 			}
-			privs := mode.Bundle()
+			privs := mode.BundleFor(chaccess.KindTable)
 			privNames := make([]string, len(privs))
 			for i, p := range privs {
 				privNames[i] = string(p)
@@ -357,4 +357,18 @@ func randomHex(n int) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
+}
+
+// testUserPassword returns the throwaway password for the provisioner
+// self-test. It mirrors DerivePassword's shape ("Ae1_" plus random material)
+// so it satisfies password-complexity profiles that require an uppercase
+// character and a special character. A bare lowercase hex string is rejected
+// by such profiles, which made the self-test fail before it reached the
+// database.
+func testUserPassword() (string, error) {
+	raw, err := randomHex(32)
+	if err != nil {
+		return "", err
+	}
+	return "Ae1_" + raw, nil
 }
