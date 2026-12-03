@@ -6,21 +6,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestBundleByMode(t *testing.T) {
+func TestBundleForSelectsPerObjectPrivileges(t *testing.T) {
+	require.Equal(t, []Privilege{AccessSelect}, PrivilegeModeFull.BundleFor(KindTable))
 	require.Equal(t,
 		[]Privilege{AccessSelect, AccessDictGet, AccessShowDictionaries},
-		PrivilegeModeFull.Bundle())
-	require.Equal(t, []Privilege{AccessSelect}, PrivilegeModeLegacy.Bundle())
+		PrivilegeModeFull.BundleFor(KindDictionary))
+	require.Equal(t, []Privilege{AccessSelect}, PrivilegeModeLegacy.BundleFor(KindTable))
+	require.Equal(t, []Privilege{AccessSelect}, PrivilegeModeLegacy.BundleFor(KindDictionary))
+}
 
-	// Bundle returns an independent copy: callers must not be able to mutate
-	// the shared canonical order.
-	b := PrivilegeModeFull.Bundle()
+func TestBundleForReturnsIndependentCopies(t *testing.T) {
+	b := PrivilegeModeFull.BundleFor(KindDictionary)
 	b[0] = "MUTATED"
-	require.Equal(t, AccessSelect, PrivilegeModeFull.Bundle()[0])
+	require.Equal(t, AccessSelect, PrivilegeModeFull.BundleFor(KindDictionary)[0])
+}
 
-	// An unknown mode is an internal invariant violation and must fail loudly
-	// instead of silently picking a bundle.
-	require.Panics(t, func() { PrivilegeMode("").Bundle() })
+func TestBundleForPanicsOnUnknownMode(t *testing.T) {
+	require.Panics(t, func() { PrivilegeMode("").BundleFor(KindTable) })
 }
 
 func TestModeFromProbe(t *testing.T) {

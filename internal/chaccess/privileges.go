@@ -13,6 +13,18 @@ import (
 // them (modern ClickHouse denies dictGet-family functions without dictGet).
 type Privilege string
 
+// ObjectKind selects the privilege bundle Aether grants for a catalog object.
+// Tables and views need only SELECT; dictionaries need the dictionary
+// privileges to be readable.
+type ObjectKind int
+
+const (
+	// KindTable covers ordinary tables and views.
+	KindTable ObjectKind = iota
+	// KindDictionary covers ClickHouse dictionaries.
+	KindDictionary
+)
+
 const (
 	AccessSelect           Privilege = "SELECT"
 	AccessDictGet          Privilege = "dictGet"
@@ -36,21 +48,33 @@ const (
 	PrivilegeModeLegacy PrivilegeMode = "legacy"
 )
 
-// Bundle returns the privileges granted for every managed object under mode.
-// The returned slice is an independent copy; callers must not mutate it. It
-// panics on an unknown mode: callers must propagate DetectPrivilegeMode
+// BundleFor returns the privileges granted for an object of kind under mode.
+// The returned slice is an independent copy; callers must not mutate it.
+//
+// The distinction matters because ClickHouse requires the grantor to hold
+// every listed privilege WITH GRANT OPTION. Some managed services partially
+// revoke the dictionary privileges on the `system` database, so emitting
+// dictGet for a system table makes the whole GRANT unexecutable: no grantor
+// can delegate what the platform revoked. Tables and views never need the
+// dictionary privileges, so they must not ask for them.
+//
+// It panics on an unknown mode: callers must propagate DetectPrivilegeMode
 // errors rather than passing the zero value.
-func (m PrivilegeMode) Bundle() []Privilege {
+func (m PrivilegeMode) BundleFor(kind ObjectKind) []Privilege {
 	switch m {
 	case PrivilegeModeLegacy:
+		// Pre-granular servers grant dictionary reads via SELECT.
 		return []Privilege{AccessSelect}
 	case PrivilegeModeFull:
-		return append([]Privilege(nil), privilegeOrder...)
+		if kind == KindDictionary {
+			return append([]Privilege(nil), privilegeOrder...)
+		}
+		return []Privilege{AccessSelect}
 	default:
 		// DetectPrivilegeMode only returns the two defined modes and callers
 		// must propagate its error; an unknown mode is an internal invariant
 		// violation, so fail loudly instead of silently picking a bundle.
-		panic("Bundle: unknown privilege mode " + string(m))
+		panic("BundleFor: unknown privilege mode " + string(m))
 	}
 }
 
