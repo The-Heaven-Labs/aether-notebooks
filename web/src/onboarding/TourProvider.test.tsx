@@ -22,6 +22,7 @@ function emptyDocLiteral(): OnboardingDoc {
     legacy: false,
     tours: {},
     starter_notebook_id: '',
+    starter_dashboard_id: '',
     checklist_dismissed: false,
   }
 }
@@ -79,6 +80,7 @@ function emptyDoc(): OnboardingDoc {
     legacy: false,
     tours: {},
     starter_notebook_id: '',
+    starter_dashboard_id: '',
     checklist_dismissed: false,
   }
 }
