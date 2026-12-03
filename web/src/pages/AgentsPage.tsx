@@ -20,6 +20,7 @@ interface AgentForm {
   system_prompt: string
   model_config_id: string
   subagent_model_config_id: string
+  fallback_model_config_id: string
   skill_ids: string[]
   tool_ids: string[]
   mcp_server_ids: string[]
@@ -35,6 +36,7 @@ const emptyForm = (): AgentForm => ({
   system_prompt: '',
   model_config_id: '',
   subagent_model_config_id: '',
+  fallback_model_config_id: '',
   skill_ids: [],
   tool_ids: [],
   mcp_server_ids: [],
@@ -88,6 +90,7 @@ export function AgentsPage() {
       system_prompt: form.system_prompt || undefined,
       model_config_id: form.model_config_id || undefined,
       subagent_model_config_id: form.subagent_model_config_id || undefined,
+      fallback_model_config_id: form.fallback_model_config_id || undefined,
       skill_ids: form.skill_ids,
       tool_ids: form.tool_ids,
       mcp_server_ids: form.mcp_server_ids,
@@ -112,6 +115,7 @@ export function AgentsPage() {
       system_prompt: form.system_prompt || undefined,
       model_config_id: form.model_config_id || undefined,
       subagent_model_config_id: form.subagent_model_config_id || undefined,
+      fallback_model_config_id: form.fallback_model_config_id || undefined,
       skill_ids: form.skill_ids,
       tool_ids: form.tool_ids,
       mcp_server_ids: form.mcp_server_ids,
@@ -143,6 +147,7 @@ export function AgentsPage() {
       system_prompt: agent.system_prompt ?? '',
       model_config_id: agent.model_config_id ?? '',
       subagent_model_config_id: agent.subagent_model_config_id ?? '',
+      fallback_model_config_id: agent.fallback_model_config_id ?? '',
       skill_ids: agent.skill_ids ?? [],
       tool_ids: agent.tool_ids ?? [],
       mcp_server_ids: agent.mcp_server_ids ?? [],
@@ -423,6 +428,12 @@ function AgentFormFields({ form, setForm, modelConfigs, skills, tools, mcpServer
       <label style={styles.label}>Subagent Model
         <select style={styles.input} value={form.subagent_model_config_id} onChange={e => setForm(f => ({ ...f, subagent_model_config_id: e.target.value }))}>
           {form.subagent_model_config_id === '' && <option value="">Select a model...</option>}
+          {modelConfigs.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+        </select>
+      </label>
+      <label style={styles.label}>Fallback Model (used on errors/rate limits)
+        <select style={styles.input} value={form.fallback_model_config_id} onChange={e => setForm(f => ({ ...f, fallback_model_config_id: e.target.value }))}>
+          <option value="">None</option>
           {modelConfigs.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
         </select>
       </label>

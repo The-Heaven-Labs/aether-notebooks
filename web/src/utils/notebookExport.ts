@@ -450,7 +450,7 @@ function renderCell(cell: Cell, index: number, markdownSource?: string): string 
 
   let body = ''
   if (isCode && cell.source_visible !== false && cell.source) {
-    body += `<div class="cell-source"><pre><code>${escapeHtml(cell.source)}</code></pre></div>`
+    body += `<div class="cell-source"><pre><code class="language-sql">${escapeHtml(cell.source)}</code></pre></div>`
   }
   if (!isCode && cell.source) {
     const markdown = markdownSource ?? cell.source
@@ -577,6 +577,7 @@ async function generateHTML(notebook: NotebookWithCells): Promise<string> {
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/${isDark ? 'github-dark' : 'github'}.min.css">
 </head>
 <body>
 <div class="notebook">
@@ -590,11 +591,14 @@ ${cellsHtml}
 </div>
 <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"><\/script>
 <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"><\/script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"><\/script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/sql.min.js"><\/script>
 <script>${CHART_INIT_SCRIPT}<\/script>
 <script>
 document.querySelectorAll('.markdown-body script[type="text/plain"]').forEach(function(el) {
   try { el.parentElement.innerHTML = marked.parse(el.textContent || '') } catch(e) { console.error(e) }
 })
+if (typeof hljs !== 'undefined') { document.querySelectorAll('pre code.language-sql').forEach(function(el) { hljs.highlightElement(el) }) }
 <\/script>
 </body>
 </html>`

@@ -95,6 +95,7 @@ var (
 		"read_permissions":        {},
 		"update_permissions":      {},
 		"export_notebook":         {},
+		"export_notebook_html":    {},
 		"import_notebook":         {},
 		// Skills & agents (read/authoring only)
 		"list_skills":  {},

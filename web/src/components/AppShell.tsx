@@ -5,6 +5,7 @@ import { TopBar } from './TopBar'
 import { Sidebar } from './Sidebar'
 import { api } from '../api/client'
 import { TourHost } from '../onboarding/TourHost'
+import { readTourReplay } from '../onboarding/replay'
 
 // Heavy, interaction-gated pieces of the shell. Keeping them lazy means pages
 // don't pay for the agent chat UI, the shortcuts dialog, the search palette,
@@ -86,6 +87,24 @@ export function AppShell({ children, noPadding, bare }: Props) {
     const handle = () => setViewportHeight(window.innerHeight)
     window.addEventListener('resize', handle)
     return () => window.removeEventListener('resize', handle)
+  }, [])
+
+  // The Agents tour lives inside the agent panel, which is not mounted until
+  // the user opens it. A Guides replay announces the intent, so open the panel
+  // here; AgentPanel's useTourAutoStart then consumes the pending replay.
+  useEffect(() => {
+    const openForReplay = () => {
+      setShowGlobalAgent(true)
+      setGlobalAgentMinimized(false)
+    }
+    // A replay requested before the shell mounted left only the flag.
+    if (readTourReplay() === 'agents') openForReplay()
+    const onReplay = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== 'agents') return
+      openForReplay()
+    }
+    window.addEventListener('aether:tour-replay', onReplay)
+    return () => window.removeEventListener('aether:tour-replay', onReplay)
   }, [])
   const [motds, setMotds] = useState<Array<{id: string; title: string; content: string; visibility: string; pages: string[]}>>([])
   const [dismissedMotds, setDismissedMotds] = useState<Set<string>>(() => {

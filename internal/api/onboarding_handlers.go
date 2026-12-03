@@ -30,6 +30,7 @@ type onboardingDoc struct {
 	Legacy             bool                      `json:"legacy"`
 	Tours              map[string]onboardingTour `json:"tours"`
 	StarterNotebookID  string                    `json:"starter_notebook_id"`
+	StarterDashboardID string                    `json:"starter_dashboard_id"`
 	ChecklistDismissed bool                      `json:"checklist_dismissed"`
 }
 

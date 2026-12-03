@@ -59,6 +59,7 @@ export const notebookTour: TourDefinition = {
       title: 'Notebooks are for teams',
       body: 'Share with people, groups, or everyone in the org. ⌘K finds anything later.',
       primaryLabel: 'Done',
+      allowAnchorClick: false,
     },
   ],
 }

@@ -712,6 +712,7 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/v1/onboarding", authMW(http.HandlerFunc(s.handleGetOnboarding)))
 	s.mux.Handle("PATCH /api/v1/onboarding", authMW(http.HandlerFunc(s.handlePatchOnboarding)))
 	s.mux.Handle("POST /api/v1/onboarding/starter-notebook", authMW(http.HandlerFunc(s.handleCreateStarterNotebook)))
+	s.mux.Handle("POST /api/v1/onboarding/starter-dashboard", authMW(http.HandlerFunc(s.handleCreateStarterDashboard)))
 
 	// Agent routes
 	ah := agentHandlers{server: s}

@@ -26,6 +26,8 @@ export interface TourStep {
    * for actions that send a message or create something irreversible.
    */
   clickToAdvance?: boolean
+  /** When false, the anchored control is highlighted but not clickable during the step. */
+  allowAnchorClick?: boolean
   primaryLabel?: string
   padding?: number
 }
@@ -52,5 +54,6 @@ export interface OnboardingDoc {
   legacy: boolean
   tours: Partial<Record<TourId, TourProgress>>
   starter_notebook_id: string
+  starter_dashboard_id: string
   checklist_dismissed: boolean
 }

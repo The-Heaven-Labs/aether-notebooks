@@ -474,8 +474,8 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 	var systemPrompt string
 	var skillIDs []byte
 	var toolIDs []byte
-	err = e.pool.QueryRow(ctx, `SELECT id, org_id, name, description, model_config_id, subagent_model_config_id, system_prompt, array_to_json(skill_ids)::text, array_to_json(tool_ids)::text, folder_id, max_turns, COALESCE(reasoning_effort, ''), all_builtin_tools, created_by, created_at, updated_at FROM agents WHERE id = $1`, session.AgentID).Scan(
-		&agent.ID, &agent.OrgID, &agent.Name, &agent.Description, &agent.ModelConfigID, &agent.SubagentModelConfigID, &systemPrompt, &skillIDs, &toolIDs, &agent.FolderID, &agent.MaxTurns, &agent.ReasoningEffort, &agent.AllBuiltinTools, &agent.CreatedBy, &agent.CreatedAt, &agent.UpdatedAt)
+	err = e.pool.QueryRow(ctx, `SELECT id, org_id, name, description, model_config_id, subagent_model_config_id, fallback_model_config_id, system_prompt, array_to_json(skill_ids)::text, array_to_json(tool_ids)::text, folder_id, max_turns, COALESCE(reasoning_effort, ''), all_builtin_tools, created_by, created_at, updated_at FROM agents WHERE id = $1`, session.AgentID).Scan(
+		&agent.ID, &agent.OrgID, &agent.Name, &agent.Description, &agent.ModelConfigID, &agent.SubagentModelConfigID, &agent.FallbackModelConfigID, &systemPrompt, &skillIDs, &toolIDs, &agent.FolderID, &agent.MaxTurns, &agent.ReasoningEffort, &agent.AllBuiltinTools, &agent.CreatedBy, &agent.CreatedAt, &agent.UpdatedAt)
 	if err != nil {
 		return "", "", nil, events, nil, fmt.Errorf("get agent: %w", err)
 	}
@@ -558,6 +558,7 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 	}
 
 	llmClient := e.llm
+	var fallbackLLMClient *LLMClient
 	contextWindow := 128000   // default
 	compactionThreshold := 70 // default 70%
 	modelName := ""
@@ -604,6 +605,27 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 		contextWindow = mc.ContextWindow
 	} else {
 		slog.Warn("engine: no model config on agent, using default LLM client", "session_id", sessionID, "default_llm_nil", e.llm == nil)
+	}
+
+	// Load fallback model (if configured) for use when the primary fails.
+	if agent.FallbackModelConfigID != nil && *agent.FallbackModelConfigID != "" {
+		var fmc models.ModelConfig
+		var fdefaultParams []byte
+		var fcustomHeadersRaw []byte
+		ferr := e.pool.QueryRow(ctx, `SELECT id, org_id, name, provider, base_url, model, api_key_encrypted, default_params, context_window, folder_id, created_by, created_at, updated_at, custom_headers, custom_header_secrets FROM model_configs WHERE id = $1`, *agent.FallbackModelConfigID).Scan(
+			&fmc.ID, &fmc.OrgID, &fmc.Name, &fmc.Provider, &fmc.BaseURL, &fmc.Model, &fmc.APIKeyEncrypted, &fdefaultParams, &fmc.ContextWindow, &fmc.FolderID, &fmc.CreatedBy, &fmc.CreatedAt, &fmc.UpdatedAt, &fcustomHeadersRaw, &fmc.CustomHeaderSecrets)
+		if ferr == nil {
+			if fdefaultParams != nil {
+				json.Unmarshal(fdefaultParams, &fmc.DefaultParams)
+			}
+			if fcustomHeadersRaw != nil {
+				json.Unmarshal(fcustomHeadersRaw, &fmc.CustomHeaders)
+			}
+			fc := NewLLMClient(fmc.BaseURL, fmc.Model, fmc.APIKeyEncrypted, fmc.DefaultParams, fmc.CustomHeaders, fmc.CustomHeaderSecrets)
+			fallbackLLMClient = fc
+		} else {
+			slog.Warn("engine: failed to load fallback model config", "error", ferr)
+		}
 	}
 
 	if llmClient == nil {
@@ -947,6 +969,7 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 	var estimatedToolCalls, estimatedToolResults int
 
 	var llmErrorCount int
+	usingFallback := false
 	// Providers cut a completion off at the output-token cap with
 	// finish_reason=length. Treating that as a finished answer is what made the
 	// agent look like it stopped mid-task (#308); stitch the pieces together
@@ -975,6 +998,14 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 				return "", "", nil, events, tokBrk, ctx.Err()
 			}
 			llmErrorCount++
+			// Switch to fallback model on repeated errors / rate limiting.
+			if !usingFallback && fallbackLLMClient != nil && (llmErrorCount >= 2 || isRateLimitError(err)) {
+				slog.Warn("engine: switching to fallback model", "session_id", sessionID, "error", err)
+				llmClient = fallbackLLMClient
+				usingFallback = true
+				llmErrorCount = 0
+				continue
+			}
 			if llmErrorCount >= 3 {
 				terminalErr := fmt.Errorf("llm call failed after 3 retries: %w", err)
 				// Persist the failure so reconnect_sync keeps the transcript
@@ -2129,4 +2160,12 @@ func mcpCallToolDef(serverName string, handler ToolHandler) *ToolDef {
 	def.Function.Description = fmt.Sprintf("Call a tool on MCP server %s", serverName)
 	def.Function.Parameters = `{"type":"object","properties":{"tool":{"type":"string"},"arguments":{"type":"object"}},"required":["tool"]}`
 	return def
+}
+
+func isRateLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "rate limit") || strings.Contains(s, "429") || strings.Contains(s, "too many requests")
 }

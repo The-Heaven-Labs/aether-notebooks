@@ -19,3 +19,7 @@ export function patchOnboarding(patch: OnboardingPatch): Promise<OnboardingDoc> 
 export function createStarterNotebook(): Promise<{ notebook_id: string; created: boolean }> {
   return api.post<{ notebook_id: string; created: boolean }>('/api/v1/onboarding/starter-notebook', {})
 }
+
+export function createStarterDashboard(): Promise<{ dashboard_id: string; created: boolean }> {
+  return api.post<{ dashboard_id: string; created: boolean }>('/api/v1/onboarding/starter-dashboard', {})
+}

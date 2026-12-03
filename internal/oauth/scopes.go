@@ -39,7 +39,7 @@ var scopeTools = map[string][]string{
 		"delete_dashboard", "create_dashboard_widget", "update_dashboard_widget",
 		"delete_dashboard_widget", "create_schedule", "delete_schedule",
 		"share_dashboard", "update_permissions", "export_notebook",
-		"import_notebook", "create_skill", "update_skill", "create_chart",
+		"export_notebook_html", "import_notebook", "create_skill", "update_skill", "create_chart",
 		"update_chart",
 	},
 }

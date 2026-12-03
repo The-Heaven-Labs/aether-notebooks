@@ -328,6 +328,20 @@ func RegisterManageTools(reg *ToolRegistry, pool *pgxpool.Pool) {
 			Description string `json:"description"`
 			Parameters  any    `json:"parameters"`
 		}{
+			Name:        "export_notebook_html",
+			Description: "Export a notebook as a self-contained HTML document. Returns the HTML content.",
+			Parameters:  `{"type":"object","properties":{"notebook_id":{"type":"string"}},"required":["notebook_id"]}`,
+		},
+		Handler: makeExportNotebookHTMLHandler(pool),
+		Timeout: 60 * time.Second,
+	})
+
+	reg.Register(&ToolDef{
+		Function: struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Parameters  any    `json:"parameters"`
+		}{
 			Name:        "import_notebook",
 			Description: "Import a notebook from Jupyter .ipynb JSON content. Creates a new notebook with all cells.",
 			Parameters:  `{"type":"object","properties":{"title":{"type":"string","description":"Title for the imported notebook"},"ipynb_json":{"type":"string","description":"The full .ipynb JSON string"},"folder_id":{"type":"string","description":"Optional parent folder ID"}},"required":["title","ipynb_json"]}`,
@@ -2135,4 +2149,74 @@ func makeImportNotebookHandler(pool *pgxpool.Pool) ToolHandler {
 		_ = ctx.AuditLog("notebook.import", "notebook", nbID)
 		return map[string]any{"notebook_id": nbID, "title": req.Title, "cells": len(ipynb.Cells)}, nil
 	}
+}
+
+func makeExportNotebookHTMLHandler(pool *pgxpool.Pool) ToolHandler {
+	return func(args json.RawMessage, ctx *ToolContext) (any, error) {
+		var req struct {
+			NotebookID string `json:"notebook_id"`
+		}
+		if err := json.Unmarshal(args, &req); err != nil {
+			return nil, fmt.Errorf("invalid args: %w", err)
+		}
+		if err := ctx.CheckPermission("notebook", req.NotebookID, "view"); err != nil {
+			return nil, err
+		}
+
+		var title string
+		if err := pool.QueryRow(ctx.Context, `SELECT title FROM notebooks WHERE id=$1`, req.NotebookID).Scan(&title); err != nil {
+			return nil, fmt.Errorf("notebook not found: %w", err)
+		}
+
+		rows, err := pool.Query(ctx.Context,
+			`SELECT type, language, source, position FROM cells WHERE notebook_id=$1 ORDER BY position`,
+			req.NotebookID)
+		if err != nil {
+			return nil, fmt.Errorf("query cells: %w", err)
+		}
+		defer rows.Close()
+
+		type cell struct {
+			Type     string
+			Language string
+			Source   string
+		}
+		var cells []cell
+		for rows.Next() {
+			var c cell
+			var pos int
+			if err := rows.Scan(&c.Type, &c.Language, &c.Source, &pos); err != nil {
+				return nil, fmt.Errorf("scan cell: %w", err)
+			}
+			cells = append(cells, c)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("export cells iter: %w", err)
+		}
+
+		var b strings.Builder
+		b.WriteString("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>")
+		b.WriteString(htmlEscape(title))
+		b.WriteString("</title><style>body{font-family:sans-serif;max-width:960px;margin:24px auto;padding:0 16px}pre{background:#f4f4f4;padding:12px;overflow-x:auto;border-radius:4px}code{font-family:monospace;font-size:13px}.cell{margin:16px 0;padding:12px;border:1px solid #e8e8e8;border-radius:6px}.cell-meta{font-size:11px;color:#666;margin-bottom:8px;text-transform:uppercase}</style></head><body>")
+		b.WriteString("<h1>" + htmlEscape(title) + "</h1>")
+		for i, c := range cells {
+			b.WriteString(fmt.Sprintf("<div class=\"cell\"><div class=\"cell-meta\">%d · %s</div>", i+1, htmlEscape(c.Type)))
+			if c.Type == "code" {
+				b.WriteString("<pre><code class=\"language-sql\">" + htmlEscape(c.Source) + "</code></pre>")
+			} else {
+				b.WriteString("<div>" + htmlEscape(c.Source) + "</div>")
+			}
+			b.WriteString("</div>")
+		}
+		b.WriteString("</body></html>")
+
+		return map[string]any{
+			"html":  b.String(),
+			"title": title,
+		}, nil
+	}
+}
+
+func htmlEscape(s string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;").Replace(s)
 }

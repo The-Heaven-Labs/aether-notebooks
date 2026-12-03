@@ -14,6 +14,7 @@ import {
 import { TOURS } from './tours'
 import { useTours, type TourViewStatus } from './TourProvider'
 import { useStarterNotebook } from './useStarterNotebook'
+import { useStarterDashboard } from './useStarterDashboard'
 
 const STATUS_LABEL: Record<TourViewStatus, string> = {
   completed: 'Done',
@@ -35,6 +36,7 @@ interface GuidesMenuProps {
 export function GuidesMenu({ onShowShortcuts }: GuidesMenuProps) {
   const { start, status, unavailable, ready, active, retry, doc } = useTours()
   const { open: openSample, pending, error: sampleError } = useStarterNotebook()
+  const { open: openDashboard, pending: dashboardPending, error: dashboardError } = useStarterDashboard()
   const [open, setOpen] = useState(false)
   const isNarrow = useMediaQuery(768)
   const navigate = useNavigate()
@@ -80,10 +82,28 @@ export function GuidesMenu({ onShowShortcuts }: GuidesMenuProps) {
       start(tourId, status(tourId) === 'seen' ? undefined : { force: true })
       return
     }
+    // The Dashboards tour runs on a functional sample dashboard (metric, bar,
+    // and line widgets over the demo data). Open/create it so replay never
+    // lands on an empty or unrelated dashboard.
+    if (tourId === 'dashboards') {
+      requestTourReplay(tourId)
+      close(true)
+      void openDashboard()
+      return
+    }
+    // A legacy org may have no recorded starter notebook, so the Notebook tour
+    // has nowhere to land. The sample-open helper creates or reopens it, then
+    // navigates; the pending replay starts the tour on the notebook page.
+    if (tourId === 'notebook' && !doc?.starter_notebook_id) {
+      requestTourReplay(tourId)
+      close(true)
+      void openSample()
+      return
+    }
     requestTourReplay(tourId)
     close(true)
     if (target) navigate(target)
-  }, [close, doc, navigate, pathname, start, status])
+  }, [close, doc, navigate, openDashboard, openSample, pathname, start, status])
 
   // A tour can start from elsewhere (auto-start, deep link) while the panel is
   // open. Closing on `active` avoids two surfaces competing for Escape. The
@@ -210,6 +230,21 @@ export function GuidesMenu({ onShowShortcuts }: GuidesMenuProps) {
           </button>
           {sampleError && (
             <div role="status" style={styles.status}>{sampleError}</div>
+          )}
+          <button
+            type="button"
+            disabled={dashboardPending}
+            onClick={() => {
+              close()
+              void openDashboard()
+            }}
+            className="guides-menu-item"
+            style={{ ...styles.item, ...styles.secondaryItem, ...(dashboardPending ? styles.itemDisabled : null) }}
+          >
+            <span style={styles.itemLabel}>Open the sample dashboard</span>
+          </button>
+          {dashboardError && (
+            <div role="status" style={styles.status}>{dashboardError}</div>
           )}
           {onShowShortcuts && (
             <button

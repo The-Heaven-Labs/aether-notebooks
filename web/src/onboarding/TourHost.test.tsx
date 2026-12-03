@@ -35,7 +35,10 @@ vi.mock('./tours', () => ({
 }))
 
 import { renderWithProviders } from '../test/utils'
+import { createStarterNotebook } from './progressApi'
 import { TourHost } from './TourHost'
+
+const createStarterMock = vi.mocked(createStarterNotebook)
 
 function LocationProbe() {
   const location = useLocation()
@@ -54,6 +57,7 @@ function renderHost(initialPath = '/') {
 
 describe('TourHost', () => {
   beforeEach(() => {
+    sessionStorage.clear()
     mocks.doc = undefined
     mocks.active = null
     mocks.ready = true
@@ -61,6 +65,7 @@ describe('TourHost', () => {
     mocks.next.mockClear()
     mocks.back.mockClear()
     mocks.skip.mockClear()
+    createStarterMock.mockClear()
   })
 
   it('renders the active tour and wires next, back, and skip', async () => {
@@ -86,21 +91,57 @@ describe('TourHost', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('starts the notebook tour from the first-run deep link and strips the param', async () => {
+  it('announces the notebook tour from the legacy first-run deep link and strips the param', async () => {
     renderHost('/notebooks/nb-1?tour=first-notebook')
 
-    await waitFor(() => expect(mocks.start).toHaveBeenCalledWith('notebook', { force: true }))
+    await waitFor(() => expect(sessionStorage.getItem('aether:tour:replay')).toBe('notebook'))
     await waitFor(() =>
       expect(screen.getByTestId('location').textContent).toBe('/notebooks/nb-1'),
     )
-    expect(mocks.start).toHaveBeenCalledTimes(1)
   })
 
-  it('does not start the tour without the deep-link param', async () => {
+  it('announces any catalogued tour from a deep link', async () => {
+    renderHost('/notebooks/nb-1?tour=notebook')
+
+    await waitFor(() => expect(sessionStorage.getItem('aether:tour:replay')).toBe('notebook'))
+    await waitFor(() =>
+      expect(screen.getByTestId('location').textContent).toBe('/notebooks/nb-1'),
+    )
+  })
+
+  it('opens the recipient starter notebook for a portable notebook link', async () => {
+    renderHost('/?tour=notebook')
+
+    await waitFor(() => expect(sessionStorage.getItem('aether:tour:replay')).toBe('notebook'))
+    await waitFor(() =>
+      expect(screen.getByTestId('location').textContent).toBe('/notebooks/nb-1'),
+    )
+    expect(createStarterMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not create a starter notebook for a notebook-specific link', async () => {
+    renderHost('/notebooks/nb-2?tour=notebook')
+
+    await waitFor(() =>
+      expect(screen.getByTestId('location').textContent).toBe('/notebooks/nb-2'),
+    )
+    expect(sessionStorage.getItem('aether:tour:replay')).toBe('notebook')
+    expect(createStarterMock).not.toHaveBeenCalled()
+  })
+
+  it('ignores an unknown tour id and keeps the param', async () => {
+    renderHost('/notebooks/nb-1?tour=not-a-tour')
+    await Promise.resolve()
+
+    expect(sessionStorage.getItem('aether:tour:replay')).toBeNull()
+    expect(screen.getByTestId('location').textContent).toBe('/notebooks/nb-1?tour=not-a-tour')
+  })
+
+  it('does not announce without the deep-link param', async () => {
     renderHost('/notebooks/nb-1')
     await Promise.resolve()
 
-    expect(mocks.start).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem('aether:tour:replay')).toBeNull()
     expect(screen.getByTestId('location').textContent).toBe('/notebooks/nb-1')
   })
 
@@ -109,18 +150,18 @@ describe('TourHost', () => {
     renderHost('/notebooks/nb-1?tour=first-notebook')
     await Promise.resolve()
 
-    expect(mocks.start).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem('aether:tour:replay')).toBeNull()
     expect(screen.getByTestId('location').textContent).toBe(
       '/notebooks/nb-1?tour=first-notebook',
     )
   })
 
-  it('does not start a second tour while one is active', async () => {
+  it('does not announce while a tour is active', async () => {
     mocks.active = { id: 'notebook', index: 0 }
     renderHost('/notebooks/nb-1?tour=first-notebook')
     await Promise.resolve()
 
-    expect(mocks.start).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem('aether:tour:replay')).toBeNull()
     // The active overlay stays up; the param is not this tour's trigger.
     expect(screen.getByText('First step')).toBeInTheDocument()
   })

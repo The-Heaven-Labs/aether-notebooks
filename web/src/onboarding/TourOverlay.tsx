@@ -139,13 +139,15 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
   // The live step anchor, for callbacks that outlive one render (resize,
   // scroll, ResizeObserver).
   const anchorRef = useRef(anchor)
+  const allowAnchorClickRef = useRef(step?.allowAnchorClick !== false)
   const frameRef = useRef(0)
   const titleId = useId()
   const bodyId = useId()
 
   useEffect(() => {
     anchorRef.current = anchor
-  }, [anchor])
+    allowAnchorClickRef.current = step?.allowAnchorClick !== false
+  }, [anchor, step])
 
   // Every measurement path shares one rAF slot. Reading the anchor from the
   // ref keeps a queued frame pointed at the current step; the viewport is
@@ -320,7 +322,7 @@ export function TourOverlay({ tour, index, onNext, onBack, onSkip }: Props) {
       const target = e.target
       if (target instanceof Node && popoverRef.current?.contains(target)) return
       const cut = cutRef.current
-      if (cut) {
+      if (cut && allowAnchorClickRef.current) {
         const { clientX: x, clientY: y } = e
         if (x >= cut.left && x <= cut.left + cut.width && y >= cut.top && y <= cut.top + cut.height) {
           return
