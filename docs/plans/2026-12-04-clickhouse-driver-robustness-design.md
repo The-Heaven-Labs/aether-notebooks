@@ -274,12 +274,16 @@ non-nullable branch:
 
 ```go
 case "Tuple":
-	if chTupleIsNamed(inner) {
+	if chTupleInnerIsNamed(inner) {
 		return new(map[string]any)   // objects
 	}
 	return new([]any)                // positional arrays
 }
 ```
+
+The helper exists because `chTupleIsNamed` expects the full `Tuple(...)` type,
+while `chAllocDest` holds only the element list; wrapping the inner text back
+into a type keeps the check unambiguous at parameterised element types.
 
 No change is needed in `chExtractValue`: `*[]any` and `**[]any` are already
 handled, and the reflect fallback covers deeper slice shapes once the array path

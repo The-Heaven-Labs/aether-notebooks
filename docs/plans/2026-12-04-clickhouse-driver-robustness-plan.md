@@ -499,6 +499,8 @@ In `internal/executor/clickhouse_array_test.go`, inside the `TestChAllocDest` ca
 
 ```go
 		{"named tuple stays a map", "Tuple(a UInt64, b String)", new(map[string]any)},
+		{"named tuple with type params stays a map", "Tuple(count UInt64, p50 Decimal(18, 4))", new(map[string]any)},
+		{"named tuple with array element stays a map", "Tuple(a Array(UInt8))", new(map[string]any)},
 		{"unnamed tuple is positional", "Tuple(UInt64, UInt64, UUID)", new([]any)},
 		{"nullable unnamed tuple is positional", "Nullable(Tuple(UInt64, UInt64, UUID))", ptrTo(new([]any))},
 ```
@@ -526,7 +528,20 @@ Expected: FAIL — `unnamed tuple is positional` reports `*map[string]interface 
 
 - [ ] **Step 3: Branch on tuple element names**
 
-In `internal/executor/clickhouse.go`, in the nullable branch of `chAllocDest`, replace:
+First, in `internal/executor/clickhouse.go`, add this helper immediately after `chTupleIsNamed`:
+
+```go
+// chTupleInnerIsNamed reports whether a tuple's element list — the text inside
+// the tuple's parentheses — declares element names. chTupleIsNamed takes a full
+// Tuple(...)/Nested(...) type, so the element list must be wrapped back into one:
+// passing it directly would be misread at the first parameterised element type
+// (for example Decimal(10, 2)).
+func chTupleInnerIsNamed(inner string) bool {
+	return chTupleIsNamed("Tuple(" + inner + ")")
+}
+```
+
+Then, in the nullable branch of `chAllocDest`, replace:
 
 ```go
 		case "Tuple":
@@ -539,9 +554,11 @@ with:
 ```go
 		case "Tuple":
 			// Element names are optional in ClickHouse: a named tuple is
-			// serialised as an object and an unnamed one positionally.
+			// serialised as an object and an unnamed one positionally, and
 			// clickhouse-go refuses a map destination for the latter.
-			if chTupleIsNamed(inner) {
+			// ClickHouse forbids Nullable(Tuple(...)) in DDL, so this branch
+			// exists for parity with the other compound cases.
+			if chTupleInnerIsNamed(inner) {
 				var v *map[string]any
 				return &v
 			}
@@ -560,7 +577,7 @@ with:
 
 ```go
 	case "Tuple":
-		if chTupleIsNamed(inner) {
+		if chTupleInnerIsNamed(inner) {
 			return new(map[string]any)
 		}
 		return new([]any)
