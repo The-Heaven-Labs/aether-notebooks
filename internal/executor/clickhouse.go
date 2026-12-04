@@ -249,7 +249,9 @@ func chTupleIsNamed(t string) bool {
 // the tuple's parentheses — declares element names. chTupleIsNamed takes a full
 // Tuple(...)/Nested(...) type, so the element list must be wrapped back into one:
 // passing it directly would be misread at the first parameterised element type
-// (for example Decimal(10, 2)).
+// (for example Decimal(10, 2)). Do not use it where the argument is already a
+// full Tuple(...)/Nested(...) type (the array path calls chTupleIsNamed
+// directly), or it would be wrapped twice.
 func chTupleInnerIsNamed(inner string) bool {
 	return chTupleIsNamed("Tuple(" + inner + ")")
 }

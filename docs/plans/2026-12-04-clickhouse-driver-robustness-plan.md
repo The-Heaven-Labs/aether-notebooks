@@ -637,6 +637,13 @@ func TestClickHouseScalarTupleExecute(t *testing.T) {
 			"SELECT * FROM (SELECT tuple(1, 2) AS t) LIMIT 1",
 			`[1,2]`,
 		},
+		{
+			// ADDED: guards the named/unnamed detection against parameterised
+			// element types, which is how named tuples are shaped in practice.
+			"named tuple with a parameterised element scans as an object",
+			"SELECT CAST(tuple(1, [2, 3]) AS Tuple(a UInt64, b Array(UInt64)))",
+			`{"a":1,"b":[2,3]}`,
+		},
 	}
 
 	for _, tc := range cases {
