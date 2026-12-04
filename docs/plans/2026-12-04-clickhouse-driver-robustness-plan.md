@@ -162,6 +162,8 @@ func TestIsClickHouseReadTimeout(t *testing.T) {
 
 	require.False(t, IsClickHouseReadTimeout(nil))
 	require.False(t, IsClickHouseReadTimeout(context.Canceled), "cancellation is not a read timeout")
+	require.False(t, IsClickHouseReadTimeout(context.DeadlineExceeded), "a query deadline is not a socket read timeout")
+	require.False(t, IsClickHouseReadTimeout(fmt.Errorf("query: %w", context.DeadlineExceeded)), "wrapped query deadline")
 	require.False(t, IsClickHouseReadTimeout(errors.New(
 		"Code: 60. DB::Exception: Table default.missing does not exist",
 	)), "server exceptions are not read timeouts")
@@ -188,6 +190,12 @@ In `internal/executor/clickhouse.go`, immediately after `IsClickHouseAccessDenie
 // failures share the "i/o timeout" text and must keep their own handling.
 func IsClickHouseReadTimeout(err error) bool {
 	if err == nil {
+		return false
+	}
+	// context.DeadlineExceeded implements net.Error with Timeout() == true, so
+	// the structural checks below would classify a query deadline as a socket
+	// deadline. The two need different user-facing text, so exclude it first.
+	if errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	if errors.Is(err, os.ErrDeadlineExceeded) {

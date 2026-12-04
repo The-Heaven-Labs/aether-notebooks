@@ -208,9 +208,11 @@ func IsClickHouseReadTimeout(err error) bool
 
 Detection is structural first (`errors.Is(err, os.ErrDeadlineExceeded)`, then
 `net.Error.Timeout()`), with the driver's message as a fallback — the same shape
-as the existing `IsClickHouseAccessDenied`. It is only meaningful on **query**
-errors; connect/handshake failures go through `writeOpenQueryError` and are not
-reclassified.
+as the existing `IsClickHouseAccessDenied`. `context.DeadlineExceeded` is
+excluded before those checks: it satisfies `net.Error` with `Timeout() == true`,
+so without the exclusion a query or connector deadline would be misreported as a
+socket read timeout. It is only meaningful on **query** errors; connect/handshake
+failures go through `writeOpenQueryError` and are not reclassified.
 
 The API error mapping moves into one testable function so the synchronous
 handler, the asynchronous completion path, and future callers cannot drift:
