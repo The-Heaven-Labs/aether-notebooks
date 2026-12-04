@@ -33,6 +33,23 @@ const clickHouseAccessDeniedCode int32 = 497
 // It is a var rather than a const only so tests can shrink the budget.
 var clickHouseConnectTimeout = 2 * time.Minute
 
+// clickHouseQueryReadTimeout is the maximum time the client waits for bytes from
+// the server while a query is running. clickhouse-go applies
+// Options.ReadTimeout as a socket read deadline before every read and defaults
+// it to five minutes, which silently caps connectors whose timeout_seconds is 0
+// ("unlimited"): a query that aggregates for longer than the window before
+// emitting a block is abandoned client-side with "...: i/o timeout", while the
+// server keeps executing it until it next writes to the socket.
+//
+// It is a ceiling, not a query budget. A connector timeout becomes a context
+// deadline, and the driver lets a context deadline override this value, so
+// configured timeouts are unaffected and stay shorter. The value matches the
+// HTTP long-running response deadline so the transport and the socket agree on
+// the longest a single run may take.
+//
+// It is a var rather than a const only so tests can shrink the budget.
+var clickHouseQueryReadTimeout = 30 * time.Minute
+
 // IsClickHouseAccessDenied reports whether err is a ClickHouse access-denied
 // failure, e.g. a per-user identity selecting from a table it was not granted.
 // It is ClickHouse-specific: other drivers' permission errors are not matched.
@@ -81,6 +98,7 @@ func chOptions(cfg models.ConnectorConfig) *clickhouse.Options {
 		},
 		Protocol:    clickhouse.Native,
 		DialTimeout: clickHouseConnectTimeout,
+		ReadTimeout: clickHouseQueryReadTimeout,
 	}
 	if cfg.Database != "" {
 		opts.Auth.Database = cfg.Database
