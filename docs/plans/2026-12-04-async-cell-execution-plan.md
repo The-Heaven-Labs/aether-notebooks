@@ -107,6 +107,9 @@ type cellRunOutcome struct {
 // call from a request handler or from a goroutine: it uses a detached context,
 // never touches the request, and always releases the executor, the cancel
 // handle and the running marker.
+// Runs of the same cell must not overlap: the hub keys the running marker and
+// the cancel handle by cell id, so a concurrent second run would fight the
+// first for both.
 func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 	defer run.Exec.Close()
 
@@ -114,11 +117,21 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 
 	execCtx, execCancel := context.WithCancel(bgCtx)
 	s.hub.SetCancelFunc(run.CellID, execCancel)
-	defer func() {
+	// Release the run's context and hub state as soon as execution ends, and
+	// keep the deferred call as a safety net for the early return above and for
+	// panics. It is idempotent so the deferred call cannot delete the marker of a
+	// re-run of the same cell that started during the completion tail.
+	cleaned := false
+	cleanup := func() {
+		if cleaned {
+			return
+		}
+		cleaned = true
 		execCancel()
 		s.hub.DeleteCancelFunc(run.CellID)
 		s.hub.UnsetRunning(run.CellID)
-	}()
+	}
+	defer cleanup()
 
 	// Query tracing: the user email and execution id tag the warehouse query so
 	// it can be correlated with the audit entry.
@@ -149,9 +162,7 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 	queryStart := time.Now()
 	result, execErr := run.Exec.Execute(execCtx, run.Source, run.Parameters, executor.OutputLimits{MaxBytes: cellMaxBytes, MaxRows: run.MaxRows})
 	wasCancelled := execCtx.Err() != nil
-	execCancel()
-	s.hub.DeleteCancelFunc(run.CellID)
-	s.hub.UnsetRunning(run.CellID)
+	cleanup()
 
 	// Some drivers return an empty result instead of context.Canceled when the
 	// query was cancelled mid-flight. Trust our own context when it was.
@@ -248,10 +259,19 @@ and replace it with:
 
 ```go
 	exec := opened.Exec
+	// runCellExecution owns the executor and closes it on every path. Until the
+	// hand-off below this handler still does, so any early return in between must
+	// not leak the pooled lease.
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			_ = exec.Close()
+		}
+	}()
 	connectTime := time.Since(connectStart).Milliseconds()
 ```
 
-`runCellExecution` closes the executor on every path, including the asynchronous one where the request has already returned.
+`runCellExecution` closes the executor on every path, including the asynchronous one where the request has already returned. The deferred guard covers every early return between opening the executor and the hand-off; set `handedOff = true` immediately before calling `runCellExecution`.
 
 - [ ] **Step 4: Replace the inline execution body**
 
@@ -263,7 +283,7 @@ In `internal/api/execute_handlers.go`, delete everything from `bgCtx := context.
 		NotebookID:    nbID,
 		CellID:        cellID,
 		UserID:        claims.UserID,
-		UserEmail:     s.userEmail(r.Context(), claims.UserID),
+		UserEmail:     s.userEmail(context.WithoutCancel(r.Context()), claims.UserID),
 		ExecutionID:   uuid.New().String(),
 		Source:        resolvedSource,
 		AuditSource:   cell.Source,
@@ -280,6 +300,7 @@ In `internal/api/execute_handlers.go`, delete everything from `bgCtx := context.
 		Exec:          exec,
 	}
 
+	handedOff = true
 	out := s.runCellExecution(run)
 	if out.Status != http.StatusOK {
 		writeError(w, out.Status, out.Message)

@@ -114,8 +114,9 @@ run's lifecycle, used by both paths:
 - resolves the organization's output cap, marks the cell running, broadcasts
   `cell_executing`;
 - executes, classifies failures with `classifyCellError`, persists outputs,
-  broadcasts `cell_output`, clears the running marker and the cancel handle in a
-  deferred block so a panic cannot leave a cell stuck "running";
+  broadcasts `cell_output`, releases the running marker and the cancel handle as
+  soon as execution ends, with an idempotent deferred safety net for early
+  returns and panics;
 - records connector health, the execution log and the audit entry.
 
 The handler then either writes the result (`200`) or returns `202` immediately.
