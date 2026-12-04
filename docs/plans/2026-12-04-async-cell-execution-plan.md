@@ -1,0 +1,1401 @@
+# Asynchronous Cell Execution Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Let a cell run outlive the HTTP request that started it, so a slow query can never be reported to the user as a truncated or empty error, while every existing caller keeps the synchronous contract.
+
+**Architecture:** `POST /cells/{id}/execute` gains an opt-in `Prefer: respond-async` mode. Validation, permission checks, connector resolution and SQL rewriting stay in the handler and stay synchronous; the execution body moves into one function that both modes call. Asynchronous runs return `202` with a caller-supplied execution id, and the existing notebook WebSocket broadcast carries the result, its metrics and its routing. The browser generates the id before sending, so it can attribute a broadcast to its own request without racing the response.
+
+**Tech Stack:** Go 1.x, `net/http`, `gorilla/websocket`, `testify`; React 18 + TypeScript, TanStack Query, Vitest.
+
+**Repository layout:** this plan targets the Aether server repository; all paths are relative to its root. `web/` is the frontend workspace of the same repository.
+
+**Prerequisite:** `2026-12-04-clickhouse-driver-robustness-plan.md` Part A must be applied — this plan reuses `classifyCellError` and `cellErrorOutcome` from `internal/api/cell_errors.go`.
+
+**Conventions:** conventional commits (`feat(api): …`, `feat(web): …`), one commit per task, no direct pushes to `main`.
+
+---
+
+## File Structure
+
+| File | Responsibility |
+|---|---|
+| `internal/api/cell_execution.go` | New: `cellExecution`, `cellRunOutcome`, `runCellExecution`, the running-marker keepalive. Owns the run lifecycle. |
+| `internal/api/execute_async.go` | New: `Prefer` parsing, execution-id resolution, header constants. |
+| `internal/api/execute_handlers.go` | Builds a `cellExecution` after validation; picks synchronous vs asynchronous; writes `200` or `202`. |
+| `internal/api/ws.go` | Running-marker TTL and its refresh. |
+| `internal/api/execute_async_test.go` | New: `202` contract, id validation, synchronous validation errors, broadcast correlation. |
+| `internal/api/ws_test.go` | Running-marker refresh test. |
+| `web/src/api/client.ts` | `Prefer` / `X-Aether-Execution-Id` request options. |
+| `web/src/hooks/useNotebookWs.ts` | Forwards execution metadata from `cell_output` to the page. |
+| `web/src/hooks/useNotebookWs.test.ts` | Metadata passthrough test. |
+| `web/src/utils/pendingExecutions.ts` | New: pending-run registry (id ↔ cell), completion awaiters, id generation. |
+| `web/src/utils/pendingExecutions.test.ts` | New unit tests. |
+| `web/src/pages/NotebookPage.tsx` | Uses the registry, sends the headers, handles `202`. |
+
+---
+
+### Task 1: Extract the run lifecycle into one function
+
+This is a pure refactor: behaviour, persisted data and broadcasts must be identical. The existing API suite is the safety net.
+
+**Files:**
+- Create: `internal/api/cell_execution.go`
+- Modify: `internal/api/execute_handlers.go:120-128` (executor ownership) and `:188-328` (the execution body)
+
+- [ ] **Step 1: Confirm the baseline is green**
+
+Run: `task test:api`
+Expected: PASS. If anything fails here, fix it before touching the code.
+
+- [ ] **Step 2: Create the execution owner**
+
+Create `internal/api/cell_execution.go`:
+
+```go
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"time"
+
+	"github.com/the-heaven-labs/aether/internal/audit"
+	"github.com/the-heaven-labs/aether/internal/executor"
+	"github.com/the-heaven-labs/aether/internal/models"
+)
+
+// cellExecution is one resolved cell run: everything the executor needs plus
+// everything the completion path needs to persist, broadcast and audit the
+// result. The HTTP handler builds it after validation; runCellExecution owns it
+// and closes the executor when the run finishes, on every path.
+type cellExecution struct {
+	OrgID         string
+	NotebookID    string
+	CellID        string
+	UserID        string
+	UserEmail     string
+	ExecutionID   string
+	Source        string // executed SQL: LIMIT and slug references applied
+	AuditSource   string // the cell's stored SQL, as recorded in the audit entry
+	Parameters    map[string]string
+	ConnectorID   string // the connector that served the run
+	WarehouseID   string
+	WarehouseName string
+	ServiceName   string
+	CHUser        string
+	MaxRows       int
+	TimeoutSecs   int
+	ConnectTimeMS int64
+	StartedAt     time.Time
+	Exec          executor.Executor
+}
+
+// cellRunOutcome is the result of one run. The synchronous path writes it as the
+// HTTP response; the asynchronous path discards it, because the same payload has
+// already been persisted and broadcast.
+type cellRunOutcome struct {
+	Status  int
+	Message string
+	Outputs []models.Output
+	Metrics map[string]any
+	Routing map[string]any
+}
+
+// runCellExecution executes one cell run and records its result. It is safe to
+// call from a request handler or from a goroutine: it uses a detached context,
+// never touches the request, and always releases the executor, the cancel
+// handle and the running marker.
+func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
+	defer run.Exec.Close()
+
+	bgCtx := context.Background()
+
+	execCtx, execCancel := context.WithCancel(bgCtx)
+	s.hub.SetCancelFunc(run.CellID, execCancel)
+	defer func() {
+		execCancel()
+		s.hub.DeleteCancelFunc(run.CellID)
+		s.hub.UnsetRunning(run.CellID)
+	}()
+
+	// Query tracing: the user email and execution id tag the warehouse query so
+	// it can be correlated with the audit entry.
+	execCtx = context.WithValue(execCtx, executor.CtxUserEmail{}, run.UserEmail)
+	execCtx = executor.WithExecutionID(execCtx, run.ExecutionID)
+
+	// Connector timeout (0 = no query budget).
+	var timeoutCancel context.CancelFunc
+	if run.TimeoutSecs > 0 {
+		execCtx, timeoutCancel = context.WithTimeout(execCtx, time.Duration(run.TimeoutSecs)*time.Second)
+		defer timeoutCancel()
+	}
+
+	// Resolve the org's per-cell output byte cap before announcing the run, so a
+	// lookup failure never leaves the cell marked as running.
+	cellMaxBytes, capErr := s.orgCellOutputMaxBytes(bgCtx, run.OrgID)
+	if capErr != nil {
+		return cellRunOutcome{Status: http.StatusInternalServerError, Message: "failed to load output limits"}
+	}
+
+	execStart := time.Now()
+	s.hub.Broadcast(run.NotebookID, map[string]any{
+		"type": "cell_executing", "cell_id": run.CellID,
+		"started_at": execStart, "user_email": run.UserEmail,
+	})
+	s.hub.SetRunning(run.CellID, run.NotebookID, execStart)
+
+	queryStart := time.Now()
+	result, execErr := run.Exec.Execute(execCtx, run.Source, run.Parameters, executor.OutputLimits{MaxBytes: cellMaxBytes, MaxRows: run.MaxRows})
+	wasCancelled := execCtx.Err() != nil
+	execCancel()
+	s.hub.DeleteCancelFunc(run.CellID)
+	s.hub.UnsetRunning(run.CellID)
+
+	// Some drivers return an empty result instead of context.Canceled when the
+	// query was cancelled mid-flight. Trust our own context when it was.
+	if execErr == nil && wasCancelled && (result == nil || len(result.Rows) == 0) {
+		execErr = context.Canceled
+	}
+
+	if execErr != nil {
+		outcome := classifyCellError(execErr)
+		totalMS := time.Since(run.StartedAt).Milliseconds()
+		errOutput := models.Output{Type: "error", Data: map[string]string{"message": outcome.Message}}
+		outJSON, _ := json.Marshal([]models.Output{errOutput})
+		_, _ = s.db.Pool.Exec(bgCtx, "UPDATE cells SET outputs = $1, duration_ms = $2, last_run_at = NOW(), updated_at = NOW() WHERE id = $3", outJSON, totalMS, run.CellID)
+		s.hub.Broadcast(run.NotebookID, map[string]any{
+			"type": "cell_output", "cell_id": run.CellID,
+			"outputs": []models.Output{errOutput}, "user_email": run.UserEmail,
+		})
+		s.hub.Broadcast(run.NotebookID, map[string]any{"type": "cell_cancelled", "cell_id": run.CellID})
+		return cellRunOutcome{Status: outcome.Status, Message: outcome.Message}
+	}
+
+	// Persisted connector health: a completed run is the success signal. SQL and
+	// semantic errors handled above never flip status.
+	s.recordConnectorSuccess(bgCtx, run.OrgID, run.ConnectorID)
+	queryMS := time.Since(queryStart).Milliseconds()
+
+	renderStart := time.Now()
+	cellOutputs := []models.Output{{Type: "table", Data: result}}
+	outJSON, _ := json.Marshal(cellOutputs)
+	totalMS := time.Since(run.StartedAt).Milliseconds()
+	_, _ = s.db.Pool.Exec(bgCtx, "UPDATE cells SET outputs = $1, duration_ms = $2, last_run_at = NOW(), updated_at = NOW() WHERE id = $3", outJSON, totalMS, run.CellID)
+	s.hub.Broadcast(run.NotebookID, map[string]any{
+		"type": "cell_output", "cell_id": run.CellID,
+		"outputs": cellOutputs, "user_email": run.UserEmail,
+	})
+	renderMS := time.Since(renderStart).Milliseconds()
+
+	rowCount := 0
+	if result != nil {
+		rowCount = len(result.Rows)
+	}
+
+	metrics := map[string]any{
+		"connect_time_ms": run.ConnectTimeMS,
+		"query_time_ms":   queryMS,
+		"render_time_ms":  renderMS,
+		"total_time_ms":   totalMS,
+	}
+
+	var routing map[string]any
+	if run.WarehouseID != "" {
+		routing = map[string]any{
+			"warehouse_id":   run.WarehouseID,
+			"warehouse_name": run.WarehouseName,
+			"connector_id":   run.ConnectorID,
+			"connector_name": run.ServiceName,
+			"ch_user":        run.CHUser,
+		}
+	}
+
+	// Execution log, best effort and off the completion path.
+	go func() {
+		logCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = s.db.Pool.Exec(logCtx,
+			`INSERT INTO cell_execution_logs (cell_id, notebook_id, connector_id, connect_time_ms, query_time_ms, render_time_ms, total_time_ms, row_count)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			run.CellID, run.NotebookID, run.ConnectorID, run.ConnectTimeMS, queryMS, renderMS, totalMS, rowCount)
+	}()
+
+	// Written before returning so callers (and the audit assertions in the test
+	// suite) never race the entry.
+	s.audit.Log(bgCtx, audit.Entry{
+		OrgID: run.OrgID, UserID: run.UserID,
+		Action: "cell.execute", ResourceType: "cell", ResourceID: run.CellID,
+		Metadata: auditMetadata(run.NotebookID, run.CellID, run.ConnectorID, run.AuditSource, rowCount, totalMS, run.WarehouseID, run.CHUser, run.ExecutionID),
+	})
+
+	return cellRunOutcome{Status: http.StatusOK, Outputs: cellOutputs, Metrics: metrics, Routing: routing}
+}
+```
+
+- [ ] **Step 3: Hand executor ownership to the run**
+
+In `internal/api/execute_handlers.go`, find:
+
+```go
+	exec := opened.Exec
+	defer exec.Close()
+	connectTime := time.Since(connectStart).Milliseconds()
+```
+
+and replace it with:
+
+```go
+	exec := opened.Exec
+	connectTime := time.Since(connectStart).Milliseconds()
+```
+
+`runCellExecution` closes the executor on every path, including the asynchronous one where the request has already returned.
+
+- [ ] **Step 4: Replace the inline execution body**
+
+In `internal/api/execute_handlers.go`, delete everything from `bgCtx := context.Background()` down to the closing brace of `handleExecuteCell` (the block that builds the execution context, broadcasts `cell_executing`, executes, persists, broadcasts, writes the response and audits) and replace it with:
+
+```go
+	run := cellExecution{
+		OrgID:         claims.OrgID,
+		NotebookID:    nbID,
+		CellID:        cellID,
+		UserID:        claims.UserID,
+		UserEmail:     s.userEmail(r.Context(), claims.UserID),
+		ExecutionID:   uuid.New().String(),
+		Source:        resolvedSource,
+		AuditSource:   cell.Source,
+		Parameters:    req.Parameters,
+		ConnectorID:   auditConnID,
+		WarehouseID:   warehouseID,
+		WarehouseName: warehouseName,
+		ServiceName:   serviceName,
+		CHUser:        chUser,
+		MaxRows:       maxRows,
+		TimeoutSecs:   timeout,
+		ConnectTimeMS: connectTime,
+		StartedAt:     startTime,
+		Exec:          exec,
+	}
+
+	out := s.runCellExecution(run)
+	if out.Status != http.StatusOK {
+		writeError(w, out.Status, out.Message)
+		return
+	}
+
+	response := map[string]interface{}{
+		"outputs": out.Outputs,
+		"metrics": out.Metrics,
+	}
+	if out.Routing != nil {
+		response["routing"] = out.Routing
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+```
+
+- [ ] **Step 5: Build and remove imports that became unused**
+
+Run: `go build ./...`
+Expected: the compiler names unused imports in `internal/api/execute_handlers.go` (typically `encoding/json`, `errors`, `strings`, `time`, `audit`, `executor`, `models` may move; `models` is still used by the cell validation above). Remove exactly the ones the compiler reports and re-run.
+Expected: no output.
+
+- [ ] **Step 6: Run the API suite**
+
+Run: `task test:api`
+Expected: PASS, identical to Step 1. If anything changed, the refactor is wrong — fix it before committing.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add internal/api/cell_execution.go internal/api/execute_handlers.go
+git commit -m "refactor(api): extract the cell run lifecycle into runCellExecution"
+```
+
+---
+
+### Task 2: Accept asynchronous execution
+
+**Files:**
+- Create: `internal/api/execute_async.go`
+- Create: `internal/api/execute_async_test.go`
+- Modify: `internal/api/execute_handlers.go` (the `run := cellExecution{…}` block from Task 1)
+
+- [ ] **Step 1: Write the failing tests**
+
+Create `internal/api/execute_async_test.go`:
+
+```go
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+)
+
+// executeCellAsync posts an execution request with the asynchronous preference.
+func executeCellAsync(t *testing.T, srv *api.Server, token, nbID, cellID, executionID string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("POST", "/api/v1/notebooks/"+nbID+"/cells/"+cellID+"/execute", bytes.NewReader([]byte(`{"parameters":{}}`)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-AETHER-Admin-Mode", "true")
+	req.Header.Set("Prefer", "respond-async")
+	if executionID != "" {
+		req.Header.Set("X-Aether-Execution-Id", executionID)
+	}
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestExecuteCellAsyncReturnsAccepted(t *testing.T) {
+	srv := setupTestServer(t)
+	token := registerAndGetToken(t, srv, fmt.Sprintf("exec-async-%d@example.com", time.Now().UnixNano()), "Async Org")
+	connID := createConnector(t, srv, token)
+	nbID := createNotebook(t, srv, token, "Async NB")
+	cellID := createCell(t, srv, token, nbID, "sql", "SELECT 1 AS result", connID)
+
+	execID := uuid.NewString()
+	rec := executeCellAsync(t, srv, token, nbID, cellID, execID)
+
+	require.Equal(t, http.StatusAccepted, rec.Code)
+	require.Equal(t, "respond-async", rec.Header().Get("Preference-Applied"))
+
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Equal(t, "running", body["status"])
+	require.Equal(t, execID, body["execution_id"])
+	require.NotContains(t, body, "outputs")
+
+	// The run finishes in the background and persists its result, so a reload
+	// recovers it even if the WebSocket was down.
+	require.Eventually(t, func() bool {
+		var outputs string
+		err := srv.DB().Pool.QueryRow(context.Background(),
+			`SELECT outputs::text FROM cells WHERE id = $1`, cellID).Scan(&outputs)
+		return err == nil && strings.Contains(outputs, `"type":"table"`)
+	}, 10*time.Second, 100*time.Millisecond)
+}
+
+func TestExecuteCellAsyncGeneratesExecutionID(t *testing.T) {
+	srv := setupTestServer(t)
+	token := registerAndGetToken(t, srv, fmt.Sprintf("exec-async-gen-%d@example.com", time.Now().UnixNano()), "Async Gen Org")
+	connID := createConnector(t, srv, token)
+	nbID := createNotebook(t, srv, token, "Async Gen NB")
+	cellID := createCell(t, srv, token, nbID, "sql", "SELECT 1", connID)
+
+	rec := executeCellAsync(t, srv, token, nbID, cellID, "not-a-uuid")
+
+	require.Equal(t, http.StatusAccepted, rec.Code)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	got, ok := body["execution_id"].(string)
+	require.True(t, ok)
+	require.NotEqual(t, "not-a-uuid", got)
+	_, err := uuid.Parse(got)
+	require.NoError(t, err, "a malformed supplied id must be replaced by a generated UUID")
+}
+
+// Validation must fail before the response is accepted: an asynchronous caller
+// must never receive 202 and then discover the problem in the stream.
+func TestExecuteCellAsyncStillFailsValidationSynchronously(t *testing.T) {
+	srv := setupTestServer(t)
+	token := registerAndGetToken(t, srv, fmt.Sprintf("exec-async-missing-%d@example.com", time.Now().UnixNano()), "Async Missing Org")
+	nbID := createNotebook(t, srv, token, "Async Missing NB")
+
+	rec := executeCellAsync(t, srv, token, nbID, uuid.NewString(), uuid.NewString())
+
+	require.Equal(t, http.StatusNotFound, rec.Code)
+}
+```
+
+Add the `api` import (`github.com/the-heaven-labs/aether/internal/api`) to the import block; the existing test helpers use it.
+
+- [ ] **Step 2: Run the tests and confirm they fail**
+
+Run: `go test ./internal/api/ -run 'TestExecuteCellAsync' -count=1`
+Expected: FAIL — the endpoint returns `200`, so `require.Equal(http.StatusAccepted, …)` fails.
+
+- [ ] **Step 3: Add the preference parsing**
+
+Create `internal/api/execute_async.go`:
+
+```go
+package api
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/google/uuid"
+)
+
+// preferAsync is the RFC 7240 preference that asks the server not to hold the
+// response until a query finishes.
+const preferAsync = "respond-async"
+
+// executionIDHeader lets a caller name its own run. The caller registers the id
+// before sending, so a result that arrives over the WebSocket just before the
+// HTTP response is still attributable to that request.
+const executionIDHeader = "X-Aether-Execution-Id"
+
+// wantsAsyncResponse reports whether the request asked for respond-async. Prefer
+// is a comma-separated preference list and parameters after ";" are ignored.
+func wantsAsyncResponse(r *http.Request) bool {
+	for _, value := range r.Header.Values("Prefer") {
+		for _, part := range strings.Split(value, ",") {
+			name := strings.TrimSpace(strings.SplitN(part, ";", 2)[0])
+			if strings.EqualFold(name, preferAsync) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// requestExecutionID returns the caller's execution id when it is a well-formed
+// UUID, otherwise a new one. It is a correlation label, never an authorization
+// token: nothing is looked up by it.
+func requestExecutionID(r *http.Request) string {
+	if candidate := strings.TrimSpace(r.Header.Get(executionIDHeader)); candidate != "" {
+		if _, err := uuid.Parse(candidate); err == nil {
+			return candidate
+		}
+	}
+	return uuid.NewString()
+}
+```
+
+- [ ] **Step 4: Branch on the preference in the handler**
+
+In `internal/api/execute_handlers.go`, change the execution id to the request's:
+
+```go
+		ExecutionID:   requestExecutionID(r),
+```
+
+Then, immediately after the `run := cellExecution{…}` literal and before `out := s.runCellExecution(run)`, insert:
+
+```go
+	if wantsAsyncResponse(r) {
+		go s.runCellExecution(run)
+		w.Header().Set("Preference-Applied", preferAsync)
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"status":       "running",
+			"execution_id": run.ExecutionID,
+		})
+		return
+	}
+```
+
+- [ ] **Step 5: Build and remove imports that became unused**
+
+Run: `go build ./...`
+Expected: if `github.com/google/uuid` is no longer referenced by
+`internal/api/execute_handlers.go`, the compiler reports it as unused. Remove
+only that import and re-run.
+Expected: no output.
+
+- [ ] **Step 6: Run the tests and confirm they pass**
+
+Run: `go test ./internal/api/ -run 'TestExecuteCellAsync' -count=1`
+Expected: PASS.
+
+- [ ] **Step 7: Confirm the synchronous path is untouched**
+
+Run: `go test ./internal/api/ -run 'TestExecuteCell$|TestExecuteCellLimitWithTrailingSemicolon|TestPermissions|TestAudit' -count=1`
+Expected: PASS.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add internal/api/execute_async.go internal/api/execute_async_test.go internal/api/execute_handlers.go
+git commit -m "feat(api): accept respond-async on cell execution"
+```
+
+---
+
+### Task 3: Publish the result metadata the client needs
+
+**Files:**
+- Modify: `internal/api/cell_execution.go` (both `cell_output` broadcasts)
+- Test: `internal/api/execute_async_test.go` (append)
+
+- [ ] **Step 1: Write the failing test**
+
+Append to `internal/api/execute_async_test.go` (add `github.com/gorilla/websocket` to the imports; `net/http`, `bytes`, `strings` and `time` are already there from Task 2):
+
+```go
+// A client that ran a cell asynchronously learns the outcome only from the
+// notebook socket, so the broadcast must carry the execution id and the metrics
+// the synchronous response used to carry.
+func TestExecuteCellAsyncBroadcastsExecutionMetadata(t *testing.T) {
+	srv := setupTestServer(t)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	token := registerAndGetToken(t, srv, fmt.Sprintf("exec-async-ws-%d@example.com", time.Now().UnixNano()), "Async WS Org")
+	connID := createConnector(t, srv, token)
+	nbID := createNotebook(t, srv, token, "Async WS NB")
+	cellID := createCell(t, srv, token, nbID, "sql", "SELECT 1 AS result", connID)
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/ws/notebooks/" + nbID
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, map[string][]string{"Authorization": {"Bearer " + token}})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	// Give the server's read loop time to register the connection in the room.
+	time.Sleep(100 * time.Millisecond)
+
+	execID := uuid.NewString()
+	req, err := http.NewRequest("POST", ts.URL+"/api/v1/notebooks/"+nbID+"/cells/"+cellID+"/execute", bytes.NewReader([]byte(`{"parameters":{}}`)))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-AETHER-Admin-Mode", "true")
+	req.Header.Set("Prefer", "respond-async")
+	req.Header.Set("X-Aether-Execution-Id", execID)
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusAccepted, resp.StatusCode)
+
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		require.NoError(t, conn.SetReadDeadline(deadline))
+		_, data, err := conn.ReadMessage()
+		require.NoError(t, err)
+
+		var msg map[string]any
+		require.NoError(t, json.Unmarshal(data, &msg))
+		if msg["type"] != "cell_output" || msg["cell_id"] != cellID {
+			continue
+		}
+
+		require.Equal(t, execID, msg["execution_id"])
+		metrics, ok := msg["metrics"].(map[string]any)
+		require.True(t, ok, "cell_output must carry metrics")
+		require.Contains(t, metrics, "total_time_ms")
+		require.Contains(t, metrics, "query_time_ms")
+		break
+	}
+}
+```
+
+- [ ] **Step 2: Run the test and confirm it fails**
+
+Run: `go test ./internal/api/ -run 'TestExecuteCellAsyncBroadcastsExecutionMetadata' -count=1`
+Expected: FAIL — `cell_output must carry metrics`.
+
+- [ ] **Step 3: Add the metadata to both broadcasts**
+
+In `internal/api/cell_execution.go`, the error-path broadcast becomes:
+
+```go
+		s.hub.Broadcast(run.NotebookID, map[string]any{
+			"type": "cell_output", "cell_id": run.CellID,
+			"outputs": []models.Output{errOutput}, "user_email": run.UserEmail,
+			"execution_id": run.ExecutionID, "total_time_ms": totalMS,
+		})
+```
+
+The success-path broadcast becomes:
+
+```go
+	broadcast := map[string]any{
+		"type": "cell_output", "cell_id": run.CellID,
+		"outputs": cellOutputs, "user_email": run.UserEmail,
+		"execution_id": run.ExecutionID, "total_time_ms": totalMS,
+		"metrics": metrics,
+	}
+	if routing != nil {
+		broadcast["routing"] = routing
+	}
+	s.hub.Broadcast(run.NotebookID, broadcast)
+```
+
+`metrics` and `routing` are the same values the synchronous response returns, so both transports describe a run identically.
+
+- [ ] **Step 4: Run the test and confirm it passes**
+
+Run: `go test ./internal/api/ -run 'TestExecuteCellAsync' -count=1`
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add internal/api/cell_execution.go internal/api/execute_async_test.go
+git commit -m "feat(api): broadcast execution metadata with cell results"
+```
+
+---
+
+### Task 4: Keep the running marker alive for the length of the run
+
+**Files:**
+- Modify: `internal/api/ws.go`
+- Modify: `internal/api/cell_execution.go`
+- Test: `internal/api/ws_test.go` (append)
+
+- [ ] **Step 1: Write the failing test**
+
+Append to `internal/api/ws_test.go` (add `context`, `os`, `strconv`, `github.com/redis/go-redis/v9`, `github.com/stretchr/testify/require` to the imports):
+
+```go
+// The running marker has a short TTL so a crashed process cannot leave a cell
+// marked as running forever. A run that outlives that TTL must refresh it, or a
+// reload after a few minutes would show an idle cell while the query continues.
+func TestHubKeepRunningRefreshesMarker(t *testing.T) {
+	srv := setupTestServer(t)
+
+	redisURL := os.Getenv("AETHER_REDIS_URL")
+	if redisURL == "" {
+		redisURL = "redis://localhost:6379"
+	}
+	opts, err := redis.ParseURL(redisURL)
+	require.NoError(t, err)
+	rdb := redis.NewClient(opts)
+	t.Cleanup(func() { rdb.Close() })
+
+	ctx := context.Background()
+	cellID := "keepalive-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	t.Cleanup(func() { rdb.Del(ctx, "cell:running:"+cellID) })
+
+	srv.Hub().SetRunning(cellID, "nb-keepalive", time.Now())
+	require.NoError(t, rdb.Expire(ctx, "cell:running:"+cellID, time.Second).Err())
+
+	srv.Hub().KeepRunning(cellID)
+
+	ttl, err := rdb.TTL(ctx, "cell:running:"+cellID).Result()
+	require.NoError(t, err)
+	require.Greater(t, ttl, 4*time.Minute, "keepalive must restore the full running TTL")
+}
+```
+
+- [ ] **Step 2: Run the test and confirm it fails**
+
+Run: `go test ./internal/api/ -run 'TestHubKeepRunningRefreshesMarker' -count=1`
+Expected: FAIL — `srv.Hub().KeepRunning undefined`.
+
+- [ ] **Step 3: Name the TTL and add the refresh**
+
+In `internal/api/ws.go`, above `type Hub struct`, add:
+
+```go
+// runningCellTTL bounds how long a running marker outlives its writer. It is
+// refreshed while a run is alive (see Hub.KeepRunning), so a short TTL still
+// self-heals after a crash without hiding a long run from other clients.
+const runningCellTTL = 5 * time.Minute
+
+// runningCellKeepalive is how often a live run refreshes its marker.
+const runningCellKeepalive = time.Minute
+```
+
+In `Hub.SetRunning`, replace the literal TTL:
+
+```go
+		h.rdb.Set(context.Background(), "cell:running:"+cellID, data, runningCellTTL)
+```
+
+Add, after `UnsetRunning`:
+
+```go
+// KeepRunning refreshes the running marker of a cell that is still executing.
+// Without it, a run longer than runningCellTTL would disappear from the marker
+// set used by the connect-time sync and by other replicas.
+func (h *Hub) KeepRunning(cellID string) {
+	value, ok := h.runningCells.Load(cellID)
+	if !ok || h.rdb == nil {
+		return
+	}
+	data, err := json.Marshal(value.(runningCellInfo))
+	if err != nil {
+		return
+	}
+	h.rdb.Set(context.Background(), "cell:running:"+cellID, data, runningCellTTL)
+}
+```
+
+- [ ] **Step 4: Run the test and confirm it passes**
+
+Run: `go test ./internal/api/ -run 'TestHubKeepRunningRefreshesMarker' -count=1`
+Expected: PASS.
+
+- [ ] **Step 5: Wire the keepalive into the run**
+
+In `internal/api/cell_execution.go`, after `s.hub.SetRunning(run.CellID, run.NotebookID, execStart)` add:
+
+```go
+	stopKeepalive := s.startRunningKeepalive(run.CellID)
+	defer stopKeepalive()
+```
+
+and append to the same file:
+
+```go
+// startRunningKeepalive refreshes a run's marker until the returned stop
+// function is called. The marker's TTL stays short (crash recovery), so a long
+// run must renew it.
+func (s *Server) startRunningKeepalive(cellID string) func() {
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(runningCellKeepalive)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				s.hub.KeepRunning(cellID)
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+```
+
+- [ ] **Step 6: Run the API suite with the race detector**
+
+Run: `go test -race ./internal/api/ -run 'TestExecuteCell|TestHubKeepRunning' -count=1`
+Expected: PASS, no data race (the stop function is closed exactly once because it is deferred once).
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add internal/api/ws.go internal/api/cell_execution.go internal/api/ws_test.go
+git commit -m "feat(api): keep the running marker alive while a cell executes"
+```
+
+---
+
+### Task 5: Let the browser ask for asynchronous execution
+
+**Files:**
+- Modify: `web/src/api/client.ts`
+
+- [ ] **Step 1: Extend the request options**
+
+In `web/src/api/client.ts`, add above `async function request`:
+
+```ts
+export interface RequestOptions {
+  binary?: boolean
+  signal?: AbortSignal
+  /** Ask the server to return 202 immediately and deliver the result over the WebSocket. */
+  async?: boolean
+  /** Client-generated execution id, echoed in the 202 and in `cell_output` events. */
+  executionId?: string
+}
+```
+
+Change the `request` signature's options parameter from the inline object to `RequestOptions`:
+
+```ts
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  options?: RequestOptions,
+): Promise<T> {
+```
+
+After the admin-mode header block, before `fetch`, add:
+
+```ts
+  if (options?.async) {
+    headers['Prefer'] = 'respond-async'
+  }
+  if (options?.executionId) {
+    headers['X-Aether-Execution-Id'] = options.executionId
+  }
+```
+
+Change `api.post` to accept the new options:
+
+```ts
+  post: <T>(path: string, body?: unknown, options?: RequestOptions) => request<T>('POST', path, body, options),
+```
+
+- [ ] **Step 2: Verify the build**
+
+Run: `cd web && npm run build`
+Expected: PASS.
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add web/src/api/client.ts
+git commit -m "feat(web): allow requests to opt into asynchronous execution"
+```
+
+---
+
+### Task 6: Track pending runs and correlate broadcasts
+
+**Files:**
+- Create: `web/src/utils/pendingExecutions.ts`
+- Create: `web/src/utils/pendingExecutions.test.ts`
+
+- [ ] **Step 1: Write the failing test**
+
+Create `web/src/utils/pendingExecutions.test.ts`:
+
+```ts
+import { describe, it, expect } from 'vitest'
+import { PendingExecutions } from './pendingExecutions'
+
+describe('PendingExecutions', () => {
+  it('recognises its own execution id and ignores foreign ones', () => {
+    const pending = new PendingExecutions()
+    pending.start('exec-1', 'cell-1')
+
+    expect(pending.isOwn('exec-1', 'cell-1')).toBe(true)
+    expect(pending.isOwn('exec-2', 'cell-1')).toBe(false)
+    expect(pending.isOwn(undefined, 'cell-1')).toBe(true) // marker without an id
+    expect(pending.has('cell-1')).toBe(true)
+  })
+
+  it('stops recognising a run once it finishes', () => {
+    const pending = new PendingExecutions()
+    pending.start('exec-1', 'cell-1')
+    pending.finish('exec-1', 'cell-1')
+
+    expect(pending.isOwn('exec-1', 'cell-1')).toBe(false)
+    expect(pending.has('cell-1')).toBe(false)
+  })
+
+  it('does not treat another cell as the same run', () => {
+    const pending = new PendingExecutions()
+    pending.start('exec-1', 'cell-1')
+    expect(pending.isOwn('exec-1', 'cell-2')).toBe(false)
+  })
+
+  it('resolves awaiters when the run finishes', async () => {
+    const pending = new PendingExecutions()
+    pending.start('exec-1', 'cell-1')
+    const done = pending.wait('exec-1')
+    pending.finish('exec-1', 'cell-1')
+    await expect(done).resolves.toBeUndefined()
+  })
+})
+```
+
+- [ ] **Step 2: Run the test and confirm it fails**
+
+Run: `cd web && npx vitest run src/utils/pendingExecutions.test.ts`
+Expected: FAIL — cannot resolve `./pendingExecutions`.
+
+- [ ] **Step 3: Implement the registry**
+
+Create `web/src/utils/pendingExecutions.ts`:
+
+```ts
+/**
+ * Tracks the cell runs this client is waiting on. The caller registers an
+ * execution id before sending the request, so a WebSocket result that arrives
+ * before the HTTP response is still recognised as its own (and one that belongs
+ * to a collaborator is not).
+ */
+export class PendingExecutions {
+  private readonly byId = new Map<string, string>() // executionId -> cellId
+  private readonly byCell = new Set<string>() // cells with a run in flight
+  private readonly waiters = new Map<string, Array<() => void>>()
+
+  start(executionId: string, cellId: string): void {
+    this.byId.set(executionId, cellId)
+    this.byCell.add(cellId)
+  }
+
+  /** True when this execution id (or, without one, this cell) is ours. */
+  isOwn(executionId: string | undefined, cellId: string): boolean {
+    if (executionId) return this.byId.get(executionId) === cellId
+    return this.byCell.has(cellId)
+  }
+
+  has(cellId: string): boolean {
+    return this.byCell.has(cellId)
+  }
+
+  /** Resolves when the matching run reports a result. */
+  wait(executionId: string): Promise<void> {
+    return new Promise((resolve) => {
+      const list = this.waiters.get(executionId) ?? []
+      list.push(resolve)
+      this.waiters.set(executionId, list)
+    })
+  }
+
+  finish(executionId: string | undefined, cellId: string): void {
+    if (executionId) {
+      this.byId.delete(executionId)
+      const list = this.waiters.get(executionId)
+      this.waiters.delete(executionId)
+      list?.forEach((resolve) => resolve())
+    }
+    this.byCell.delete(cellId)
+  }
+
+  clear(): void {
+    this.byId.clear()
+    this.byCell.clear()
+    this.waiters.forEach((list) => list.forEach((resolve) => resolve()))
+    this.waiters.clear()
+  }
+}
+
+/**
+ * A UUID v4 for `X-Aether-Execution-Id`. `crypto.randomUUID` needs a secure
+ * context; fall back to a spec-shaped random value elsewhere (tests, plain-HTTP
+ * development).
+ */
+export function newExecutionId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (char) => {
+    const random = (Math.random() * 16) | 0
+    const value = char === 'x' ? random : (random & 0x3) | 0x8
+    return value.toString(16)
+  })
+}
+```
+
+- [ ] **Step 4: Run the test and confirm it passes**
+
+Run: `cd web && npx vitest run src/utils/pendingExecutions.test.ts`
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add web/src/utils/pendingExecutions.ts web/src/utils/pendingExecutions.test.ts
+git commit -m "feat(web): add a pending-execution registry"
+```
+
+---
+
+### Task 7: Forward execution metadata from the socket
+
+**Files:**
+- Modify: `web/src/hooks/useNotebookWs.ts`
+- Test: `web/src/hooks/useNotebookWs.test.ts` (append)
+
+- [ ] **Step 1: Write the failing test**
+
+Append to `web/src/hooks/useNotebookWs.test.ts`:
+
+```ts
+describe('useNotebookWs cell_output', () => {
+  async function renderOutputHook(spy: ReturnType<typeof vi.fn>) {
+    const hook = renderHook(() => useNotebookWs('nb-1', spy))
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10))
+    })
+    return hook
+  }
+
+  it('forwards the execution metadata carried by a result', async () => {
+    const spy = vi.fn()
+    const { unmount } = await renderOutputHook(spy)
+
+    emit(lastSocket(), {
+      type: 'cell_output',
+      cell_id: 'c1',
+      outputs: [{ type: 'table', data: { columns: [], rows: [] } }],
+      user_email: 'human@example.com',
+      execution_id: 'exec-1',
+      total_time_ms: 1200,
+      metrics: { connect_time_ms: 4, query_time_ms: 1200, render_time_ms: 2, total_time_ms: 1206 },
+      routing: { connector_id: 'conn-1' },
+    })
+
+    expect(spy).toHaveBeenCalledWith(
+      'c1',
+      [{ type: 'table', data: { columns: [], rows: [] } }],
+      {
+        userEmail: 'human@example.com',
+        totalTimeMs: 1200,
+        executionId: 'exec-1',
+        metrics: { connect_time_ms: 4, query_time_ms: 1200, render_time_ms: 2, total_time_ms: 1206 },
+        routing: { connector_id: 'conn-1' },
+      },
+    )
+    unmount()
+  })
+
+  it('still delivers results that carry no metadata', async () => {
+    const spy = vi.fn()
+    const { unmount } = await renderOutputHook(spy)
+
+    emit(lastSocket(), { type: 'cell_output', cell_id: 'c2', outputs: [] })
+
+    expect(spy).toHaveBeenCalledWith('c2', [], {
+      userEmail: undefined,
+      totalTimeMs: undefined,
+      executionId: undefined,
+      metrics: undefined,
+      routing: undefined,
+    })
+    unmount()
+  })
+})
+```
+
+- [ ] **Step 2: Run the test and confirm it fails**
+
+Run: `cd web && npx vitest run src/hooks/useNotebookWs.test.ts`
+Expected: FAIL — the callback receives four positional arguments, not `(cellId, outputs, meta)`.
+
+- [ ] **Step 3: Change the callback shape**
+
+In `web/src/hooks/useNotebookWs.ts`, add above the hook:
+
+```ts
+export interface CellOutputMetrics {
+  connect_time_ms: number
+  query_time_ms: number
+  render_time_ms: number
+  total_time_ms: number
+}
+
+export interface CellOutputMeta {
+  userEmail?: string
+  totalTimeMs?: number
+  executionId?: string
+  metrics?: CellOutputMetrics
+  routing?: unknown
+}
+```
+
+Change the parameter type:
+
+```ts
+  onCellOutput?: (cellId: string, outputs: Array<{ type: string; data: unknown }>, meta: CellOutputMeta) => void,
+```
+
+Change the dispatch branch:
+
+```ts
+        if (msg.type === 'cell_output' && onCellOutputRef.current) {
+          onCellOutputRef.current(msg.cell_id, msg.outputs, {
+            userEmail: msg.user_email,
+            totalTimeMs: msg.total_time_ms,
+            executionId: msg.execution_id,
+            metrics: msg.metrics,
+            routing: msg.routing,
+          })
+        } else if (msg.type === 'cell_metadata_changed' && onCellMetadataChangedRef.current) {
+```
+
+- [ ] **Step 4: Run the test and confirm it passes**
+
+Run: `cd web && npx vitest run src/hooks/useNotebookWs.test.ts`
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add web/src/hooks/useNotebookWs.ts web/src/hooks/useNotebookWs.test.ts
+git commit -m "feat(web): forward execution metadata from cell results"
+```
+
+---
+
+### Task 8: Run cells asynchronously from the notebook
+
+**Files:**
+- Modify: `web/src/pages/NotebookPage.tsx`
+
+- [ ] **Step 1: Replace the pending flag with the registry**
+
+In `web/src/pages/NotebookPage.tsx`:
+
+- Add imports:
+
+```ts
+import { PendingExecutions, newExecutionId } from '../utils/pendingExecutions'
+import type { CellOutputMeta } from '../hooks/useNotebookWs'
+```
+
+- Replace `const pendingExecRef = useRef(new Set<string>())` with:
+
+```ts
+  const pendingExecRef = useRef(new PendingExecutions())
+```
+
+- The registry exposes `has(cellId)`, so every existing read-only guard keeps
+  working unchanged. Only the two mutation sites change: `.add(cellId)` becomes
+  `.start(executionId, cellId)` and `.delete(cellId)` becomes
+  `.finish(executionId, cellId)` — both edited in Steps 2 and 3.
+
+- [ ] **Step 2: Apply the broadcast metadata**
+
+Replace the `useNotebookWs` output callback header:
+
+```ts
+  useNotebookWs(id, useCallback((cellId: string, outputs: Array<{ type: string; data: unknown }>, meta: CellOutputMeta) => {
+```
+
+Inside that callback:
+
+- `noteAgentActivity(userEmail)` becomes `noteAgentActivity(meta.userEmail)`.
+- The `metrics` computation becomes:
+
+```ts
+      const metrics = meta.metrics ?? (meta.totalTimeMs
+        ? { connect_time_ms: 0, query_time_ms: 0, render_time_ms: 0, total_time_ms: meta.totalTimeMs }
+        : undefined)
+```
+
+- Add `const ownRun = pendingExecRef.current.isOwn(meta.executionId, cellId)` as the first statement of the callback body.
+- In the routing block, replace its guard `if (!pendingExecRef.current.has(cellId))` with `if (!ownRun)`.
+- Replace the entire trailing flash block (the one guarded by `if (!pendingExecRef.current.has(cellId))` that calls `resolveAgentAwareFlash`) with:
+
+```ts
+    if (ownRun) {
+      // The runner's own result: keep (or set) the routing chip it belongs to.
+      if (meta.routing) {
+        setCellRouting((prev) => ({ ...prev, [cellId]: meta.routing as ExecuteRouting }))
+      }
+    } else {
+      const action = resolveAgentAwareFlash({ userEmail: meta.userEmail, followsUser: !!shouldScroll(meta.userEmail) })
+      if (action === 'queue') {
+        agentFlashRef.current?.push(cellId)
+      } else if (action === 'flash') {
+        flashCell(cellId)
+      }
+    }
+    pendingExecRef.current.finish(meta.executionId, cellId)
+```
+
+- [ ] **Step 3: Send the preference and handle 202**
+
+In `saveAndRun` (the function that PUTs the source and POSTs `/execute`), add a parameter so "run all" can wait for completion:
+
+```ts
+  const saveAndRun = useCallback(
+    async (cellId: string, options?: { waitForCompletion?: boolean }): Promise<boolean> => {
+```
+
+Replace the pending/running/posting block with:
+
+```ts
+      const executionId = newExecutionId()
+      pendingExecRef.current.start(executionId, cellId)
+      // Register the completion awaiter before sending: a fast run can report
+      // its result before the HTTP response resolves, and a waiter registered
+      // afterwards would never be woken.
+      const completed = pendingExecRef.current.wait(executionId)
+      setRunningCells((s) => ({ ...s, [cellId]: Date.now() }))
+      try {
+        const result = await api.post<ExecuteResponse>(
+          `/api/v1/notebooks/${id}/cells/${cellId}/execute`,
+          { parameters: params },
+          { async: true, executionId },
+        )
+
+        if ('outputs' in result) {
+          // The server ignored the preference (an older build): finish inline.
+          setLocalCells((prev) =>
+            prev.map((c) => (c.id === cellId ? { ...c, outputs: result.outputs, metrics: result.metrics } : c)),
+          )
+          setCellRouting((prev) => {
+            const next = { ...prev }
+            if (result.routing) next[cellId] = result.routing
+            else delete next[cellId]
+            return next
+          })
+          setCellRunAt((prev) => ({ ...prev, [cellId]: new Date() }))
+          pendingExecRef.current.finish(executionId, cellId)
+          setRunningCells((s) => {
+            const next = { ...s }
+            delete next[cellId]
+            return next
+          })
+        } else if (options?.waitForCompletion) {
+          // Asynchronous run: block "run all" until the socket reports the
+          // result, so cells keep executing one at a time.
+          await completed
+        }
+
+        emitTourEvent('cell.run')
+        return true
+      } catch (err: unknown) {
+        // A transport failure can arrive with an empty message (for example a
+        // proxy's non-JSON error page over HTTP/2, which has no status text);
+        // never render an error box with nothing in it.
+        const msg = err instanceof Error && err.message ? err.message : 'Execution failed'
+        setLocalCells((prev) =>
+          prev.map((c) =>
+            c.id === cellId ? { ...c, outputs: [{ type: 'error', data: msg }] } : c,
+          ),
+        )
+        setCellRouting((prev) => {
+          if (!(cellId in prev)) return prev
+          const next = { ...prev }
+          delete next[cellId]
+          return next
+        })
+        pendingExecRef.current.finish(executionId, cellId)
+        setRunningCells((s) => {
+          const next = { ...s }
+          delete next[cellId]
+          return next
+        })
+        return false
+      }
+```
+
+Delete the old `finally` block entirely: with asynchronous execution the cell stops running when the socket reports the result, not when the request returns.
+
+- [ ] **Step 4: Declare the response type**
+
+Add near the other local types at the top of `NotebookPage.tsx`:
+
+```ts
+type ExecuteMetrics = {
+  connect_time_ms: number
+  query_time_ms: number
+  render_time_ms: number
+  total_time_ms: number
+}
+
+type ExecuteResponse =
+  | { outputs: Output[]; metrics?: ExecuteMetrics; routing?: ExecuteRouting }
+  | { status: 'running'; execution_id: string }
+```
+
+- [ ] **Step 5: Make "run all" wait**
+
+In `runAll`, change the call:
+
+```ts
+      if (cell.type === 'code') await saveAndRun(cell.id, { waitForCompletion: true })
+```
+
+- [ ] **Step 6: Fix the remaining call sites**
+
+Search for `pendingExecRef.current` in the file and confirm every remaining use is `has(...)` or the three new methods (`start`, `finish`, `wait`). Run:
+
+```bash
+rg -n "pendingExecRef\.current" web/src/pages/NotebookPage.tsx
+```
+
+Expected: no `.add(` and no `.delete(` calls remain.
+
+- [ ] **Step 7: Verify the frontend**
+
+Run:
+
+```bash
+cd web && npm run build
+cd web && npx vitest run src/hooks/useNotebookWs.test.ts src/utils/pendingExecutions.test.ts
+```
+
+Expected: PASS. `npm run build` runs `tsc -b`, which is stricter than the test runner and will catch a missed call site.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add web/src/pages/NotebookPage.tsx
+git commit -m "feat(web): run cells asynchronously and follow the socket result"
+```
+
+---
+
+### Task 9: Document the contract
+
+**Files:**
+- Modify: `internal/api/execute_handlers.go` (Swagger annotation)
+- Regenerate: `internal/api/docs/swagger.json`, `internal/api/docs/swagger.yaml`
+
+- [ ] **Step 1: Extend the handler annotation**
+
+In `internal/api/execute_handlers.go`, in the `handleExecuteCell` doc comment, add after the existing `@Param request` line:
+
+```go
+// @Description Set `Prefer: respond-async` to return 202 immediately and receive the result over the notebook WebSocket. The optional `X-Aether-Execution-Id` header (a UUID) names the run so the caller can attribute the broadcast; it is generated when absent or malformed.
+// @Param Prefer header string false "respond-async"
+// @Param X-Aether-Execution-Id header string false "Client-generated execution id (UUID)"
+```
+
+and add:
+
+```go
+// @Success 202 {object} map[string]interface{} "status=running and execution_id (respond-async)"
+```
+
+- [ ] **Step 2: Regenerate the spec**
+
+Run: `swag init -g cmd/aether-server/main.go -o internal/api/docs`
+Expected: `swagger.json` and `swagger.yaml` updated. Confirm the execute path now lists the two headers and both responses:
+
+```bash
+rg -n "respond-async|X-Aether-Execution-Id" internal/api/docs/swagger.json
+```
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add internal/api/execute_handlers.go internal/api/docs
+git commit -m "docs(api): document asynchronous cell execution"
+```
+
+---
+
+## Final verification
+
+- [ ] **Backend**
+
+```bash
+task vet
+task lint
+task test
+```
+
+Expected: PASS.
+
+- [ ] **Frontend**
+
+```bash
+task test:web
+cd web && npm run build
+```
+
+Expected: PASS.
+
+- [ ] **Contract review against the design**
+
+Confirm, by reading the diff:
+
+1. A request without `Prefer` returns `200` with `outputs`, `metrics` and, when routed, `routing`.
+2. A request with `Prefer: respond-async` returns `202` with `status` and `execution_id`, and no `outputs`.
+3. A malformed or absent `X-Aether-Execution-Id` is replaced by a generated UUID that appears in both the `202` and the broadcast.
+4. Validation, permission and connector errors are HTTP statuses on both paths.
+5. `cell_output` carries `execution_id`, `total_time_ms` and `metrics` (plus `routing` when routed) on success, and `execution_id` on failure.
+6. The running marker is refreshed while the run is alive and removed on every exit path.
+7. The cell stops showing as running only when the socket reports the result (asynchronous) or the response arrives (synchronous).
+
+- [ ] **Open the pull request**
+
+Title: `feat(api): asynchronous cell execution with socket-delivered results`
+
+The body states the failure it removes (a long query severed by an intermediate
+hop, reported to the user as an empty or misleading error), the opt-in contract,
+the correlation rule, and the tests that cover it — with no environment names,
+hostnames or deployment details.
