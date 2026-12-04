@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/the-heaven-labs/aether/internal/executor"
 	"github.com/the-heaven-labs/aether/internal/models"
@@ -196,7 +195,7 @@ func (s *Server) handleExecuteCell(w http.ResponseWriter, r *http.Request) {
 		CellID:        cellID,
 		UserID:        claims.UserID,
 		UserEmail:     s.userEmail(context.WithoutCancel(r.Context()), claims.UserID),
-		ExecutionID:   uuid.New().String(),
+		ExecutionID:   requestExecutionID(r),
 		Source:        resolvedSource,
 		AuditSource:   cell.Source,
 		Parameters:    req.Parameters,
@@ -212,7 +211,19 @@ func (s *Server) handleExecuteCell(w http.ResponseWriter, r *http.Request) {
 		Exec:          exec,
 	}
 
+	// Ownership of the executor passes to runCellExecution here, on both paths.
 	handedOff = true
+
+	if wantsAsyncResponse(r) {
+		go s.runCellExecution(run)
+		w.Header().Set("Preference-Applied", preferAsync)
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"status":       "running",
+			"execution_id": run.ExecutionID,
+		})
+		return
+	}
+
 	out := s.runCellExecution(run)
 	if out.Status != http.StatusOK {
 		writeError(w, out.Status, out.Message)
