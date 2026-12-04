@@ -52,6 +52,9 @@ type cellRunOutcome struct {
 // call from a request handler or from a goroutine: it uses a detached context,
 // never touches the request, and always releases the executor, the cancel
 // handle and the running marker.
+// Runs of the same cell must not overlap: the hub keys the running marker and
+// the cancel handle by cell id, so a concurrent second run would fight the
+// first for both.
 func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 	defer run.Exec.Close()
 
@@ -59,11 +62,21 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 
 	execCtx, execCancel := context.WithCancel(bgCtx)
 	s.hub.SetCancelFunc(run.CellID, execCancel)
-	defer func() {
+	// Release the run's context and hub state as soon as execution ends, and
+	// keep the deferred call as a safety net for the early return above and for
+	// panics. It is idempotent so the deferred call cannot delete the marker of a
+	// re-run of the same cell that started during the completion tail.
+	cleaned := false
+	cleanup := func() {
+		if cleaned {
+			return
+		}
+		cleaned = true
 		execCancel()
 		s.hub.DeleteCancelFunc(run.CellID)
 		s.hub.UnsetRunning(run.CellID)
-	}()
+	}
+	defer cleanup()
 
 	// Query tracing: the user email and execution id tag the warehouse query so
 	// it can be correlated with the audit entry.
@@ -94,9 +107,7 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 	queryStart := time.Now()
 	result, execErr := run.Exec.Execute(execCtx, run.Source, run.Parameters, executor.OutputLimits{MaxBytes: cellMaxBytes, MaxRows: run.MaxRows})
 	wasCancelled := execCtx.Err() != nil
-	execCancel()
-	s.hub.DeleteCancelFunc(run.CellID)
-	s.hub.UnsetRunning(run.CellID)
+	cleanup()
 
 	// Some drivers return an empty result instead of context.Canceled when the
 	// query was cancelled mid-flight. Trust our own context when it was.

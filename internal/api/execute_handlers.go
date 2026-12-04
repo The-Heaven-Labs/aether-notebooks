@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -116,6 +117,15 @@ func (s *Server) handleExecuteCell(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	exec := opened.Exec
+	// runCellExecution owns the executor and closes it on every path. Until the
+	// hand-off below this handler still does, so any early return in between must
+	// not leak the pooled lease.
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			_ = exec.Close()
+		}
+	}()
 	connectTime := time.Since(connectStart).Milliseconds()
 
 	auditConnID := opened.DialedConnectorID
@@ -162,9 +172,6 @@ func (s *Server) handleExecuteCell(w http.ResponseWriter, r *http.Request) {
 	// Resolve slug references in cell source (parameter refs pass through unchanged)
 	resolvedSource, err := resolveSlugRefs(cell.Source, slugMap, knownParams)
 	if err != nil {
-		// runCellExecution has not taken ownership of the executor yet, so this
-		// early exit must release the connector connection itself.
-		_ = exec.Close()
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -188,7 +195,7 @@ func (s *Server) handleExecuteCell(w http.ResponseWriter, r *http.Request) {
 		NotebookID:    nbID,
 		CellID:        cellID,
 		UserID:        claims.UserID,
-		UserEmail:     s.userEmail(r.Context(), claims.UserID),
+		UserEmail:     s.userEmail(context.WithoutCancel(r.Context()), claims.UserID),
 		ExecutionID:   uuid.New().String(),
 		Source:        resolvedSource,
 		AuditSource:   cell.Source,
@@ -205,6 +212,7 @@ func (s *Server) handleExecuteCell(w http.ResponseWriter, r *http.Request) {
 		Exec:          exec,
 	}
 
+	handedOff = true
 	out := s.runCellExecution(run)
 	if out.Status != http.StatusOK {
 		writeError(w, out.Status, out.Message)
