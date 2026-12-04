@@ -111,13 +111,16 @@ run's lifecycle, used by both paths:
 - builds a detached context (a request context is cancelled the moment the
   handler returns), attaches the user email and execution id for query tracing,
   applies the connector timeout;
-- resolves the organization's output cap, marks the cell running, broadcasts
-  `cell_executing`;
+- marks the cell running and broadcasts `cell_executing`;
 - executes, classifies failures with `classifyCellError`, persists outputs,
   broadcasts `cell_output`, releases the running marker and the cancel handle as
   soon as execution ends, with an idempotent deferred safety net for early
   returns and panics;
 - records connector health, the execution log and the audit entry.
+
+The handler resolves the organization's per-cell output cap before the mode is
+decided, so a cap-lookup failure is an HTTP error on both paths and an
+asynchronous caller is never told `202` for a run that cannot start.
 
 The handler then either writes the result (`200`) or returns `202` immediately.
 

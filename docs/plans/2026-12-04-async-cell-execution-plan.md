@@ -86,6 +86,7 @@ type cellExecution struct {
 	ServiceName   string
 	CHUser        string
 	MaxRows       int
+	MaxBytes      int64 // per-cell output byte cap, resolved by the handler
 	TimeoutSecs   int
 	ConnectTimeMS int64
 	StartedAt     time.Time
@@ -118,9 +119,9 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 	execCtx, execCancel := context.WithCancel(bgCtx)
 	s.hub.SetCancelFunc(run.CellID, execCancel)
 	// Release the run's context and hub state as soon as execution ends, and
-	// keep the deferred call as a safety net for the early return above and for
-	// panics. It is idempotent so the deferred call cannot delete the marker of a
-	// re-run of the same cell that started during the completion tail.
+	// keep the deferred call as a safety net for panics. It is idempotent so the
+	// deferred call cannot delete the marker of a re-run of the same cell that
+	// started during the completion tail.
 	cleaned := false
 	cleanup := func() {
 		if cleaned {
@@ -145,13 +146,6 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 		defer timeoutCancel()
 	}
 
-	// Resolve the org's per-cell output byte cap before announcing the run, so a
-	// lookup failure never leaves the cell marked as running.
-	cellMaxBytes, capErr := s.orgCellOutputMaxBytes(bgCtx, run.OrgID)
-	if capErr != nil {
-		return cellRunOutcome{Status: http.StatusInternalServerError, Message: "failed to load output limits"}
-	}
-
 	execStart := time.Now()
 	s.hub.Broadcast(run.NotebookID, map[string]any{
 		"type": "cell_executing", "cell_id": run.CellID,
@@ -160,7 +154,7 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 	s.hub.SetRunning(run.CellID, run.NotebookID, execStart)
 
 	queryStart := time.Now()
-	result, execErr := run.Exec.Execute(execCtx, run.Source, run.Parameters, executor.OutputLimits{MaxBytes: cellMaxBytes, MaxRows: run.MaxRows})
+	result, execErr := run.Exec.Execute(execCtx, run.Source, run.Parameters, executor.OutputLimits{MaxBytes: run.MaxBytes, MaxRows: run.MaxRows})
 	wasCancelled := execCtx.Err() != nil
 	cleanup()
 
@@ -278,6 +272,15 @@ and replace it with:
 In `internal/api/execute_handlers.go`, delete everything from `bgCtx := context.Background()` down to the closing brace of `handleExecuteCell` (the block that builds the execution context, broadcasts `cell_executing`, executes, persists, broadcasts, writes the response and audits) and replace it with:
 
 ```go
+	// Resolve the per-cell output cap before the mode is decided: a failure here
+	// is an HTTP error on both paths, and an asynchronous caller must never be
+	// told 202 for a run that cannot start.
+	cellMaxBytes, capErr := s.orgCellOutputMaxBytes(context.WithoutCancel(r.Context()), claims.OrgID)
+	if capErr != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load output limits")
+		return
+	}
+
 	run := cellExecution{
 		OrgID:         claims.OrgID,
 		NotebookID:    nbID,
@@ -294,6 +297,7 @@ In `internal/api/execute_handlers.go`, delete everything from `bgCtx := context.
 		ServiceName:   serviceName,
 		CHUser:        chUser,
 		MaxRows:       maxRows,
+		MaxBytes:      cellMaxBytes,
 		TimeoutSecs:   timeout,
 		ConnectTimeMS: connectTime,
 		StartedAt:     startTime,
@@ -343,6 +347,7 @@ git commit -m "refactor(api): extract the cell run lifecycle into runCellExecuti
 **Files:**
 - Create: `internal/api/execute_async.go`
 - Create: `internal/api/execute_async_test.go`
+- Create: `internal/api/execute_async_internal_test.go`
 - Modify: `internal/api/execute_handlers.go` (the `run := cellExecution{…}` block from Task 1)
 
 - [ ] **Step 1: Write the failing tests**
@@ -359,12 +364,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/the-heaven-labs/aether/internal/api"
 )
 
 // executeCellAsync posts an execution request with the asynchronous preference.
@@ -403,12 +408,23 @@ func TestExecuteCellAsyncReturnsAccepted(t *testing.T) {
 	require.NotContains(t, body, "outputs")
 
 	// The run finishes in the background and persists its result, so a reload
-	// recovers it even if the WebSocket was down.
+	// recovers it even if the WebSocket was down. outputs is jsonb, whose text
+	// rendering reorders keys and adds spaces, so decode it instead of matching
+	// the marshalled bytes.
 	require.Eventually(t, func() bool {
-		var outputs string
+		var raw []byte
 		err := srv.DB().Pool.QueryRow(context.Background(),
-			`SELECT outputs::text FROM cells WHERE id = $1`, cellID).Scan(&outputs)
-		return err == nil && strings.Contains(outputs, `"type":"table"`)
+			`SELECT outputs FROM cells WHERE id = $1`, cellID).Scan(&raw)
+		if err != nil {
+			return false
+		}
+		var outputs []struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(raw, &outputs) != nil {
+			return false
+		}
+		return len(outputs) == 1 && outputs[0].Type == "table"
 	}, 10*time.Second, 100*time.Millisecond)
 }
 
@@ -443,8 +459,6 @@ func TestExecuteCellAsyncStillFailsValidationSynchronously(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, rec.Code)
 }
 ```
-
-Add the `api` import (`github.com/the-heaven-labs/aether/internal/api`) to the import block; the existing test helpers use it.
 
 - [ ] **Step 2: Run the tests and confirm they fail**
 
@@ -536,15 +550,67 @@ Expected: no output.
 Run: `go test ./internal/api/ -run 'TestExecuteCellAsync' -count=1`
 Expected: PASS.
 
-- [ ] **Step 7: Confirm the synchronous path is untouched**
+- [ ] **Step 7: Pin the preference parser**
+
+Create `internal/api/execute_async_internal_test.go` (package `api`, so the unexported
+`wantsAsyncResponse` is reachable):
+
+```go
+package api
+
+import (
+	"net/http/httptest"
+	"testing"
+)
+
+// TestWantsAsyncResponse pins the Prefer parsing: RFC 7240 allows a
+// comma-separated preference list, parameters after ";", and a repeated header.
+func TestWantsAsyncResponse(t *testing.T) {
+	tests := []struct {
+		name   string
+		values []string
+		want   bool
+	}{
+		{name: "no header", values: nil, want: false},
+		{name: "bare preference", values: []string{"respond-async"}, want: true},
+		{name: "with parameters", values: []string{"respond-async; foo=bar"}, want: true},
+		{name: "surrounding whitespace", values: []string{"  respond-async ; wait=5"}, want: true},
+		{name: "mixed case", values: []string{"Respond-Async"}, want: true},
+		{name: "upper case", values: []string{"RESPOND-ASYNC"}, want: true},
+		{name: "other preference only", values: []string{"return=minimal"}, want: false},
+		{name: "preference second in a list", values: []string{"return=minimal, respond-async"}, want: true},
+		{name: "second header value", values: []string{"return=minimal", "respond-async"}, want: true},
+		{name: "two values without the preference", values: []string{"return=minimal", "wait=5"}, want: false},
+		{name: "empty value", values: []string{""}, want: false},
+		{name: "prefix of the preference", values: []string{"respond-asyncx"}, want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest("POST", "/", nil)
+			for _, value := range tt.values {
+				req.Header.Add("Prefer", value)
+			}
+			if got := wantsAsyncResponse(req); got != tt.want {
+				t.Fatalf("wantsAsyncResponse(%q) = %v, want %v", tt.values, got, tt.want)
+			}
+		})
+	}
+}
+```
+
+Run: `go test ./internal/api/ -run 'TestWantsAsyncResponse' -count=1`
+Expected: PASS.
+
+- [ ] **Step 8: Confirm the synchronous path is untouched**
 
 Run: `go test ./internal/api/ -run 'TestExecuteCell$|TestExecuteCellLimitWithTrailingSemicolon|TestPermissions|TestAudit' -count=1`
 Expected: PASS.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 9: Commit**
 
 ```bash
-git add internal/api/execute_async.go internal/api/execute_async_test.go internal/api/execute_handlers.go
+git add internal/api/execute_async.go internal/api/execute_async_test.go internal/api/execute_async_internal_test.go internal/api/execute_handlers.go
 git commit -m "feat(api): accept respond-async on cell execution"
 ```
 
@@ -558,7 +624,7 @@ git commit -m "feat(api): accept respond-async on cell execution"
 
 - [ ] **Step 1: Write the failing test**
 
-Append to `internal/api/execute_async_test.go` (add `github.com/gorilla/websocket` to the imports; `net/http`, `bytes`, `strings` and `time` are already there from Task 2):
+Append to `internal/api/execute_async_test.go` (add `strings` and `github.com/gorilla/websocket` to the imports; `net/http`, `bytes` and `time` are already there from Task 2):
 
 ```go
 // A client that ran a cell asynchronously learns the outcome only from the
