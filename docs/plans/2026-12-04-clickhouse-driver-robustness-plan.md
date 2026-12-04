@@ -385,9 +385,9 @@ func classifyCellError(err error) cellErrorOutcome {
 	case errors.Is(err, context.DeadlineExceeded) || strings.Contains(msg, "context deadline exceeded"):
 		out.Message = "Query timed out"
 	case executor.IsClickHouseReadTimeout(err):
-		// The driver's socket read deadline fired mid-query. The raw text
-		// ("failed to read packet ... i/o timeout") reads like a network
-		// outage, so say what happened and that the work may continue.
+		// The driver's result-read deadline fired. The raw text ("failed to
+		// read packet ... i/o timeout") reads like a network outage, so say
+		// what happened and that the work may continue.
 		out.Message = "Query aborted: the run exceeded the platform's transport budget for reading a result set and the client disconnected. The database may still be executing it; narrow the query or split it into smaller runs."
 	}
 

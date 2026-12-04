@@ -245,9 +245,10 @@ Rules, in order:
    `"Query cancelled"`, `Cancelled: true`, status 422.
 2. deadline (`context.DeadlineExceeded`, `"context deadline exceeded"`) →
    `"Query timed out"`, status 422.
-3. read timeout (`IsClickHouseReadTimeout`) → a message that says the client
-   abandoned a query which may still be running server-side and suggests
-   narrowing the query or setting a connector timeout, status 422.
+3. read timeout (`IsClickHouseReadTimeout`) → a message that says the run
+   exceeded the platform's transport budget for reading a result set and may
+   still be executing server-side, and suggests narrowing the query or
+   splitting it, status 422.
 4. otherwise the driver message passes through; access-denied upgrades the
    status to 403.
 
