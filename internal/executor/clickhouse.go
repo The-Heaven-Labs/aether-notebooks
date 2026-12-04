@@ -348,7 +348,14 @@ func chAllocDest(typeName string) interface{} {
 			var v *map[string]any
 			return &v
 		case "Tuple":
-			var v *map[string]any
+			// Element names are optional in ClickHouse: a named tuple is
+			// serialised as an object and an unnamed one positionally.
+			// clickhouse-go refuses a map destination for the latter.
+			if chTupleIsNamed(inner) {
+				var v *map[string]any
+				return &v
+			}
+			var v *[]any
 			return &v
 		case "JSON", "Object", "Variant":
 			var v *any
@@ -402,7 +409,10 @@ func chAllocDest(typeName string) interface{} {
 	case "Map":
 		return new(map[string]any)
 	case "Tuple":
-		return new(map[string]any)
+		if chTupleIsNamed(inner) {
+			return new(map[string]any)
+		}
+		return new([]any)
 	case "JSON", "Object", "Variant":
 		return new(any)
 	case "Nested":
