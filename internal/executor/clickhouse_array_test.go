@@ -53,6 +53,8 @@ func TestChAllocDest(t *testing.T) {
 		{"map", "Map(String, String)", new(map[string]any)},
 		{"tuple", "Tuple(a Int64)", new(map[string]any)},
 		{"named tuple stays a map", "Tuple(a UInt64, b String)", new(map[string]any)},
+		{"named tuple with type params stays a map", "Tuple(count UInt64, p50 Decimal(18, 4))", new(map[string]any)},
+		{"named tuple with array element stays a map", "Tuple(a Array(UInt8))", new(map[string]any)},
 		{"unnamed tuple is positional", "Tuple(UInt64, UInt64, UUID)", new([]any)},
 		{"nullable unnamed tuple is positional", "Nullable(Tuple(UInt64, UInt64, UUID))", ptrTo(new([]any))},
 		{"unknown falls back to string", "AggregateFunction(sum, UInt64)", new(string)},

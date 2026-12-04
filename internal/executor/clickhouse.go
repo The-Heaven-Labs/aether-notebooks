@@ -245,6 +245,15 @@ func chTupleIsNamed(t string) bool {
 	return named || (elementSpaced && elementHasText)
 }
 
+// chTupleInnerIsNamed reports whether a tuple's element list — the text inside
+// the tuple's parentheses — declares element names. chTupleIsNamed takes a full
+// Tuple(...)/Nested(...) type, so the element list must be wrapped back into one:
+// passing it directly would be misread at the first parameterised element type
+// (for example Decimal(10, 2)).
+func chTupleInnerIsNamed(inner string) bool {
+	return chTupleIsNamed("Tuple(" + inner + ")")
+}
+
 // chArrayObjectDest returns a scan destination for an Array whose element is an
 // object (Tuple/Nested), or nil for every other element type.
 //
@@ -349,9 +358,11 @@ func chAllocDest(typeName string) interface{} {
 			return &v
 		case "Tuple":
 			// Element names are optional in ClickHouse: a named tuple is
-			// serialised as an object and an unnamed one positionally.
+			// serialised as an object and an unnamed one positionally, and
 			// clickhouse-go refuses a map destination for the latter.
-			if chTupleIsNamed(inner) {
+			// ClickHouse forbids Nullable(Tuple(...)) in DDL, so this branch
+			// exists for parity with the other compound cases.
+			if chTupleInnerIsNamed(inner) {
 				var v *map[string]any
 				return &v
 			}
@@ -409,7 +420,7 @@ func chAllocDest(typeName string) interface{} {
 	case "Map":
 		return new(map[string]any)
 	case "Tuple":
-		if chTupleIsNamed(inner) {
+		if chTupleInnerIsNamed(inner) {
 			return new(map[string]any)
 		}
 		return new([]any)
