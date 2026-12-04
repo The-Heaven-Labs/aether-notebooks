@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	"github.com/the-heaven-labs/aether/internal/api"
 )
@@ -100,4 +102,60 @@ func TestExecuteCellAsyncStillFailsValidationSynchronously(t *testing.T) {
 	rec := executeCellAsync(t, srv, token, nbID, uuid.NewString(), uuid.NewString())
 
 	require.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+// A client that ran a cell asynchronously learns the outcome only from the
+// notebook socket, so the broadcast must carry the execution id and the metrics
+// the synchronous response used to carry.
+func TestExecuteCellAsyncBroadcastsExecutionMetadata(t *testing.T) {
+	srv := setupTestServer(t)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	token := registerAndGetToken(t, srv, fmt.Sprintf("exec-async-ws-%d@example.com", time.Now().UnixNano()), "Async WS Org")
+	connID := createConnector(t, srv, token)
+	nbID := createNotebook(t, srv, token, "Async WS NB")
+	cellID := createCell(t, srv, token, nbID, "sql", "SELECT 1 AS result", connID)
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/ws/notebooks/" + nbID
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, map[string][]string{"Authorization": {"Bearer " + token}})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	// Give the server's read loop time to register the connection in the room.
+	time.Sleep(100 * time.Millisecond)
+
+	execID := uuid.NewString()
+	req, err := http.NewRequest("POST", ts.URL+"/api/v1/notebooks/"+nbID+"/cells/"+cellID+"/execute", bytes.NewReader([]byte(`{"parameters":{}}`)))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-AETHER-Admin-Mode", "true")
+	req.Header.Set("Prefer", "respond-async")
+	req.Header.Set("X-Aether-Execution-Id", execID)
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusAccepted, resp.StatusCode)
+
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		require.NoError(t, conn.SetReadDeadline(deadline))
+		_, data, err := conn.ReadMessage()
+		require.NoError(t, err)
+
+		var msg map[string]any
+		require.NoError(t, json.Unmarshal(data, &msg))
+		if msg["type"] != "cell_output" || msg["cell_id"] != cellID {
+			continue
+		}
+
+		require.Equal(t, execID, msg["execution_id"])
+		metrics, ok := msg["metrics"].(map[string]any)
+		require.True(t, ok, "cell_output must carry metrics")
+		require.Contains(t, metrics, "total_time_ms")
+		require.Contains(t, metrics, "query_time_ms")
+		break
+	}
 }

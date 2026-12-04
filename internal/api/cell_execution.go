@@ -118,6 +118,7 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 		s.hub.Broadcast(run.NotebookID, map[string]any{
 			"type": "cell_output", "cell_id": run.CellID,
 			"outputs": []models.Output{errOutput}, "user_email": run.UserEmail,
+			"execution_id": run.ExecutionID, "total_time_ms": totalMS,
 		})
 		s.hub.Broadcast(run.NotebookID, map[string]any{"type": "cell_cancelled", "cell_id": run.CellID})
 		return cellRunOutcome{Status: outcome.Status, Message: outcome.Message}
@@ -133,10 +134,6 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 	outJSON, _ := json.Marshal(cellOutputs)
 	totalMS := time.Since(run.StartedAt).Milliseconds()
 	_, _ = s.db.Pool.Exec(bgCtx, "UPDATE cells SET outputs = $1, duration_ms = $2, last_run_at = NOW(), updated_at = NOW() WHERE id = $3", outJSON, totalMS, run.CellID)
-	s.hub.Broadcast(run.NotebookID, map[string]any{
-		"type": "cell_output", "cell_id": run.CellID,
-		"outputs": cellOutputs, "user_email": run.UserEmail,
-	})
 	renderMS := time.Since(renderStart).Milliseconds()
 
 	rowCount := 0
@@ -161,6 +158,17 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 			"ch_user":        run.CHUser,
 		}
 	}
+
+	broadcast := map[string]any{
+		"type": "cell_output", "cell_id": run.CellID,
+		"outputs": cellOutputs, "user_email": run.UserEmail,
+		"execution_id": run.ExecutionID, "total_time_ms": totalMS,
+		"metrics": metrics,
+	}
+	if routing != nil {
+		broadcast["routing"] = routing
+	}
+	s.hub.Broadcast(run.NotebookID, broadcast)
 
 	// Execution log, best effort and off the completion path.
 	go func() {
