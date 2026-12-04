@@ -19,8 +19,10 @@ type cellErrorOutcome struct {
 }
 
 // classifyCellError maps a driver error onto user-facing text. It is the single
-// place execution errors are interpreted, so the synchronous response, the
-// persisted cell output and the WebSocket broadcast cannot diverge.
+// place cell-execution errors are interpreted, so the synchronous response, the
+// persisted cell output and the WebSocket broadcast cannot diverge. Dashboard
+// queries and agent tools still classify separately; adopting this outcome there
+// is a follow-up. err must be non-nil.
 func classifyCellError(err error) cellErrorOutcome {
 	msg := err.Error()
 	out := cellErrorOutcome{Message: msg, Status: http.StatusUnprocessableEntity}

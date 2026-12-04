@@ -333,6 +333,21 @@ func TestClassifyCellError(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, out.Status)
 	})
 
+	t.Run("cancelled and access denied stays a cancellation", func(t *testing.T) {
+		out := classifyCellError(errors.New(
+			"cancelled: Code: 497. DB::Exception: Not enough privileges. (ACCESS_DENIED)",
+		))
+		require.True(t, out.Cancelled)
+		require.Equal(t, "Query cancelled", out.Message)
+		require.Equal(t, http.StatusUnprocessableEntity, out.Status)
+	})
+
+	t.Run("message-only cancellation", func(t *testing.T) {
+		out := classifyCellError(errors.New("query cancelled by user"))
+		require.True(t, out.Cancelled)
+		require.Equal(t, "Query cancelled", out.Message)
+	})
+
 	t.Run("other driver errors pass through", func(t *testing.T) {
 		out := classifyCellError(errors.New("Code: 60. DB::Exception: Unknown table"))
 		require.Equal(t, "Code: 60. DB::Exception: Unknown table", out.Message)
@@ -372,8 +387,10 @@ type cellErrorOutcome struct {
 }
 
 // classifyCellError maps a driver error onto user-facing text. It is the single
-// place execution errors are interpreted, so the synchronous response, the
-// persisted cell output and the WebSocket broadcast cannot diverge.
+// place cell-execution errors are interpreted, so the synchronous response, the
+// persisted cell output and the WebSocket broadcast cannot diverge. Dashboard
+// queries and agent tools still classify separately; adopting this outcome there
+// is a follow-up. err must be non-nil.
 func classifyCellError(err error) cellErrorOutcome {
 	msg := err.Error()
 	out := cellErrorOutcome{Message: msg, Status: http.StatusUnprocessableEntity}

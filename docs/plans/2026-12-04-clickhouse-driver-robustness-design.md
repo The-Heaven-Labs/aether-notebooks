@@ -250,7 +250,7 @@ Rules, in order:
    still be executing server-side, and suggests narrowing the query or
    splitting it, status 422.
 4. otherwise the driver message passes through; access-denied upgrades the
-   status to 403.
+   status to 403 unless the run was cancelled.
 
 Ordering matters: a driver read timeout must not be swallowed by the
 `"cancelled"` substring check, and the raw `i/o timeout` text must never reach
