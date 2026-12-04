@@ -3,9 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -240,15 +238,8 @@ func (s *Server) handleExecuteCell(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
-		// Check if the query was cancelled by the user
-		errMsg := err.Error()
-		isCancelled := errors.Is(err, context.Canceled) || strings.Contains(errMsg, "context canceled") || strings.Contains(errMsg, "cancelled")
-		switch {
-		case isCancelled:
-			errMsg = "Query cancelled"
-		case errors.Is(err, context.DeadlineExceeded) || strings.Contains(errMsg, "context deadline exceeded"):
-			errMsg = "Query timed out"
-		}
+		outcome := classifyCellError(err)
+		errMsg := outcome.Message
 		// Store error output
 		errTotalTime := time.Since(startTime).Milliseconds()
 		errOutput := models.Output{Type: "error", Data: map[string]string{"message": errMsg}}
@@ -256,13 +247,7 @@ func (s *Server) handleExecuteCell(w http.ResponseWriter, r *http.Request) {
 		s.db.Pool.Exec(bgCtx, "UPDATE cells SET outputs = $1, duration_ms = $2, last_run_at = NOW(), updated_at = NOW() WHERE id = $3", outJSON, errTotalTime, cellID)
 		s.hub.Broadcast(nbID, map[string]any{"type": "cell_output", "cell_id": cellID, "outputs": []models.Output{errOutput}, "user_email": s.userEmail(bgCtx, claims.UserID)})
 		s.hub.Broadcast(nbID, map[string]any{"type": "cell_cancelled", "cell_id": cellID})
-		status := http.StatusUnprocessableEntity
-		if !isCancelled && executor.IsClickHouseAccessDenied(err) {
-			// A per-user warehouse identity hitting an ungranted table is an
-			// authorization failure, not an unprocessable query.
-			status = http.StatusForbidden
-		}
-		writeError(w, status, errMsg)
+		writeError(w, outcome.Status, errMsg)
 		return
 	}
 	// Persisted connector health: a completed run is the success signal (D7).
