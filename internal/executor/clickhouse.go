@@ -35,13 +35,14 @@ const clickHouseAccessDeniedCode int32 = 497
 // It is a var rather than a const only so tests can shrink the budget.
 var clickHouseConnectTimeout = 2 * time.Minute
 
-// clickHouseQueryReadTimeout is the maximum time the client waits for bytes from
-// the server while a query is running. clickhouse-go applies
-// Options.ReadTimeout as a socket read deadline before every read and defaults
-// it to five minutes, which silently caps connectors whose timeout_seconds is 0
-// ("unlimited"): a query that aggregates for longer than the window before
-// emitting a block is abandoned client-side with "...: i/o timeout", while the
-// server keeps executing it until it next writes to the socket.
+// clickHouseQueryReadTimeout is the budget the client gives the driver to read a
+// query's result set. clickhouse-go arms Options.ReadTimeout once at the top of
+// each result-read phase ("first block" and the packet loop), so it is an
+// absolute wall-clock deadline for reading results — not a per-read silence
+// detector. Its five-minute default therefore silently caps connectors whose
+// timeout_seconds is 0 ("unlimited"): any query whose result phase takes longer
+// is abandoned client-side with "...: i/o timeout", streaming or not, while the
+// server keeps producing it.
 //
 // It is a ceiling, not a query budget. A connector timeout becomes a context
 // deadline, and the driver lets a context deadline override this value, so
@@ -69,14 +70,17 @@ func IsClickHouseAccessDenied(err error) bool {
 	return strings.Contains(msg, "access_denied") || strings.Contains(msg, "not enough privileges")
 }
 
-// IsClickHouseReadTimeout reports whether err is the driver's socket read
-// deadline firing while a query was running: the client stopped waiting for
-// bytes and abandoned a query the server may still be executing. It is not a
-// query timeout — a connector timeout (or any caller context deadline) surfaces
-// as context.DeadlineExceeded instead.
+// IsClickHouseReadTimeout reports whether err is the driver's result-read
+// deadline firing: the client spent its budget for reading a result set and
+// abandoned one the server may still be producing. The deadline is armed once
+// per read phase, so it can fire while rows are still streaming — it does not
+// mean the wire went quiet. It is not a query timeout: a connector timeout (or
+// any caller context deadline) surfaces as context.DeadlineExceeded instead.
 //
-// It is only meaningful for errors returned by Execute. Connect and handshake
-// failures share the "i/o timeout" text and must keep their own handling.
+// It is only meaningful for errors returned by Execute, and only once
+// connect-phase failures are excluded: a pooled connection dials and handshakes
+// inside its first Execute, and those failures carry the same "i/o timeout"
+// text even though no query was ever sent.
 func IsClickHouseReadTimeout(err error) bool {
 	if err == nil {
 		return false
@@ -87,6 +91,12 @@ func IsClickHouseReadTimeout(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
+	// A pooled connection dials and handshakes inside the first Execute, so a
+	// connect failure reaches this predicate with the same timeout text. It is
+	// not an abandoned result set.
+	if isClickHouseConnectError(err) {
+		return false
+	}
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		return true
 	}
@@ -95,6 +105,19 @@ func IsClickHouseReadTimeout(err error) bool {
 		return true
 	}
 	return strings.Contains(strings.ToLower(err.Error()), "i/o timeout")
+}
+
+// isClickHouseConnectError reports whether err came from establishing a
+// connection rather than reading a result: dial failures, refused connections,
+// and the native handshake, which the driver prefixes with "handshake: ".
+func isClickHouseConnectError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "handshake:") ||
+		strings.Contains(msg, "dial tcp") ||
+		strings.Contains(msg, "connection refused")
 }
 
 type ClickHouseExecutor struct {
