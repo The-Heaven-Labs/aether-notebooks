@@ -54,10 +54,9 @@ import (
 )
 
 // TestClickHouseReadBudgetOutlivesLongQueries guards the socket read budget.
-// clickhouse-go arms its read deadline from Options.ReadTimeout before every
-// read and defaults it to five minutes, which silently caps connectors whose
-// timeout_seconds is 0 ("unlimited"): a query that emits nothing for the window
-// is abandoned client-side while the server keeps executing it.
+// clickhouse-go arms Options.ReadTimeout once per result-read phase, so it is an
+// absolute wall-clock budget for reading a result set; its five-minute default
+// silently caps connectors whose timeout_seconds is 0 ("unlimited").
 func TestClickHouseReadBudgetOutlivesLongQueries(t *testing.T) {
 	require.GreaterOrEqual(t, clickHouseQueryReadTimeout, 30*time.Minute,
 		"a connector with timeout_seconds=0 must not inherit the driver's 5-minute read deadline")
@@ -89,19 +88,20 @@ Expected: FAIL — `undefined: clickHouseQueryReadTimeout`.
 In `internal/executor/clickhouse.go`, immediately after the `clickHouseConnectTimeout` declaration, add:
 
 ```go
-// clickHouseQueryReadTimeout is the maximum time the client waits for bytes from
-// the server while a query is running. clickhouse-go applies
-// Options.ReadTimeout as a socket read deadline before every read and defaults
-// it to five minutes, which silently caps connectors whose timeout_seconds is 0
-// ("unlimited"): a query that aggregates for longer than the window before
-// emitting a block is abandoned client-side with "...: i/o timeout", while the
-// server keeps executing it until it next writes to the socket.
+// clickHouseQueryReadTimeout is the budget the client gives the driver to read a
+// query's result set. clickhouse-go arms Options.ReadTimeout once at the top of
+// each result-read phase ("first block" and the packet loop), so it is an
+// absolute wall-clock deadline for reading results — not a per-read silence
+// detector. Its five-minute default therefore silently caps connectors whose
+// timeout_seconds is 0 ("unlimited"): any query whose result phase takes longer
+// is abandoned client-side with "...: i/o timeout", streaming or not, while the
+// server keeps producing it.
 //
 // It is a ceiling, not a query budget. A connector timeout becomes a context
 // deadline, and the driver lets a context deadline override this value, so
 // configured timeouts are unaffected and stay shorter. The value matches the
-// HTTP long-running response deadline so the transport and the socket agree on
-// the longest a single run may take.
+// HTTP long-running response deadline (internal/api/long_running_response.go)
+// so the transport and the socket agree on the longest a single run may take.
 //
 // It is a var rather than a const only so tests can shrink the budget.
 var clickHouseQueryReadTimeout = 30 * time.Minute
@@ -165,9 +165,26 @@ func TestIsClickHouseReadTimeout(t *testing.T) {
 	require.False(t, IsClickHouseReadTimeout(context.DeadlineExceeded), "a query deadline is not a socket read timeout")
 	require.False(t, IsClickHouseReadTimeout(fmt.Errorf("query: %w", context.DeadlineExceeded)), "wrapped query deadline")
 	require.False(t, IsClickHouseReadTimeout(errors.New(
+		"handshake: failed to read packet from 203.0.113.10:9440 (conn_id=1, auth_db=db): read: read tcp 10.0.0.1:5000->203.0.113.10:9440: i/o timeout",
+	)), "handshake timeout is a connect failure, not an abandoned result set")
+	require.False(t, IsClickHouseReadTimeout(errors.New(
+		"dial tcp 10.255.255.1:9000: i/o timeout",
+	)), "dial timeout is a connect failure")
+	// Only the structural branch can satisfy this case: the message avoids the
+	// "i/o timeout" fallback text entirely.
+	require.True(t, IsClickHouseReadTimeout(deadlineOnlyErr{}), "structural deadline without fallback text")
+	require.False(t, IsClickHouseReadTimeout(errors.New(
 		"Code: 60. DB::Exception: Table default.missing does not exist",
 	)), "server exceptions are not read timeouts")
 }
+
+// deadlineOnlyErr satisfies the structural deadline check while deliberately
+// avoiding the "i/o timeout" message fallback, so the assertion above fails if
+// either structural branch is removed.
+type deadlineOnlyErr struct{}
+
+func (deadlineOnlyErr) Error() string        { return "connection dropped" }
+func (deadlineOnlyErr) Is(target error) bool { return target == os.ErrDeadlineExceeded }
 ```
 
 - [ ] **Step 2: Run the test and confirm it fails**
@@ -180,14 +197,17 @@ Expected: FAIL — `undefined: IsClickHouseReadTimeout`.
 In `internal/executor/clickhouse.go`, immediately after `IsClickHouseAccessDenied`, add:
 
 ```go
-// IsClickHouseReadTimeout reports whether err is the driver's socket read
-// deadline firing while a query was running: the client stopped waiting for
-// bytes and abandoned a query the server may still be executing. It is not a
-// query timeout — a connector timeout (or any caller context deadline) surfaces
-// as context.DeadlineExceeded instead.
+// IsClickHouseReadTimeout reports whether err is the driver's result-read
+// deadline firing: the client spent its budget for reading a result set and
+// abandoned one the server may still be producing. The deadline is armed once
+// per read phase, so it can fire while rows are still streaming — it does not
+// mean the wire went quiet. It is not a query timeout: a connector timeout (or
+// any caller context deadline) surfaces as context.DeadlineExceeded instead.
 //
-// It is only meaningful for errors returned by Execute. Connect and handshake
-// failures share the "i/o timeout" text and must keep their own handling.
+// It is only meaningful for errors returned by Execute, and only once
+// connect-phase failures are excluded: a pooled connection dials and handshakes
+// inside its first Execute, and those failures carry the same "i/o timeout"
+// text even though no query was ever sent.
 func IsClickHouseReadTimeout(err error) bool {
 	if err == nil {
 		return false
@@ -198,6 +218,12 @@ func IsClickHouseReadTimeout(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
+	// A pooled connection dials and handshakes inside the first Execute, so a
+	// connect failure reaches this predicate with the same timeout text. It is
+	// not an abandoned result set.
+	if isClickHouseConnectError(err) {
+		return false
+	}
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		return true
 	}
@@ -206,6 +232,19 @@ func IsClickHouseReadTimeout(err error) bool {
 		return true
 	}
 	return strings.Contains(strings.ToLower(err.Error()), "i/o timeout")
+}
+
+// isClickHouseConnectError reports whether err came from establishing a
+// connection rather than reading a result: dial failures, refused connections,
+// and the native handshake, which the driver prefixes with "handshake: ".
+func isClickHouseConnectError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "handshake:") ||
+		strings.Contains(msg, "dial tcp") ||
+		strings.Contains(msg, "connection refused")
 }
 ```
 
@@ -272,8 +311,8 @@ func TestClassifyCellError(t *testing.T) {
 		)
 		out := classifyCellError(err)
 		require.False(t, out.Cancelled)
-		require.Contains(t, out.Message, "abandoned client-side")
-		require.Contains(t, out.Message, "may still be running")
+		require.Contains(t, out.Message, "exceeded the platform's transport budget")
+		require.Contains(t, out.Message, "may still be executing")
 		require.Equal(t, http.StatusUnprocessableEntity, out.Status)
 	})
 
@@ -339,7 +378,7 @@ func classifyCellError(err error) cellErrorOutcome {
 		// The driver's socket read deadline fired mid-query. The raw text
 		// ("failed to read packet ... i/o timeout") reads like a network
 		// outage, so say what happened and that the work may continue.
-		out.Message = "Query aborted: the database sent no data for too long and the connection was abandoned client-side. The query may still be running on the server — narrow it or set a connector timeout."
+		out.Message = "Query aborted: the run exceeded the platform's transport budget for reading a result set and the client disconnected. The database may still be executing it; narrow the query or split it into smaller runs."
 	}
 
 	if !out.Cancelled && executor.IsClickHouseAccessDenied(err) {

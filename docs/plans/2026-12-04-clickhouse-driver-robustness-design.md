@@ -48,8 +48,9 @@ opts := &clickhouse.Options{
 wake). It does not cover query reads.
 
 `clickhouse-go` has a second, independent budget: `Options.ReadTimeout`,
-defaulting to **5 minutes**. Before every read the driver arms a socket deadline
-(`connect.startReadWriteTimeout`):
+defaulting to **5 minutes**. `startReadWriteTimeout` is called once at the top of
+each result-read phase — the wait for the first block, and the packet loop — and
+cleared when the phase ends:
 
 ```go
 func (c *connect) startReadWriteTimeout(ctx context.Context) error {
@@ -68,8 +69,9 @@ Consequences:
 - When the connector timeout is `> 0`, the execution context carries a deadline
   and the driver honours it. Fine.
 - When the connector timeout is `0`, the execution context has no deadline, so
-  the driver's 5-minute read deadline is the only limit. A query whose first
-  bytes take longer than that is abandoned **client-side**.
+  the driver's 5-minute read deadline is the only limit. Any query whose result
+  phase takes longer than that is abandoned **client-side**, whether or not it
+  was streaming rows at the time.
 
 The server does not learn about it immediately: it notices only the next time it
 writes to the socket, then records
@@ -90,12 +92,14 @@ slot.
 
 ### Why the deadline is not a query budget
 
-`ReadTimeout` measures **silence on the wire**, not wall-clock query time. A
-query that streams results regularly can run for hours; a query that aggregates
-before emitting anything can trip a 5-minute read deadline while being perfectly
-healthy. Configuring it per connector would therefore be the wrong knob as well:
-it would conflate "how long may this query run" (connector `timeout_seconds`)
-with "how long may the wire stay quiet" (transport).
+`ReadTimeout` bounds the **result-read phase**, not the query. It starts when the
+driver begins reading the response and covers that phase end to end, so it cuts
+a streaming query and a silent one alike; what it does not cover is the time the
+server spends working before it starts returning blocks. That makes it the wrong
+knob for "how long may this query run" — that is connector `timeout_seconds`, a
+context deadline — and setting it per connector would both conflate two budgets
+and, because the pool fingerprint does not include the timeout, leave stale
+deadlines on pooled connections.
 
 ---
 
@@ -211,8 +215,13 @@ Detection is structural first (`errors.Is(err, os.ErrDeadlineExceeded)`, then
 as the existing `IsClickHouseAccessDenied`. `context.DeadlineExceeded` is
 excluded before those checks: it satisfies `net.Error` with `Timeout() == true`,
 so without the exclusion a query or connector deadline would be misreported as a
-socket read timeout. It is only meaningful on **query** errors; connect/handshake
-failures go through `writeOpenQueryError` and are not reclassified.
+socket read timeout. The same rule excludes connect-phase failures, which share
+the timeout text but describe a query that was never sent. It is only meaningful
+on **query** errors. Connect and handshake failures on the unmanaged path go
+through `writeOpenQueryError` and are never reclassified; on managed pooled
+connections, dialling and the handshake happen inside the first `Execute`, so
+those failures do reach the query path and are excluded explicitly (`handshake:`,
+`dial tcp`, `connection refused`) before the structural checks.
 
 The API error mapping moves into one testable function so the synchronous
 handler, the asynchronous completion path, and future callers cannot drift:
