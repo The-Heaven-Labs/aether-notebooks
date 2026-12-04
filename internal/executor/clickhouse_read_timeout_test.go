@@ -19,8 +19,13 @@ func TestClickHouseReadBudgetOutlivesLongQueries(t *testing.T) {
 }
 
 // TestChOptionsCarriesReadBudget proves the budget reaches the driver options.
-// chOptions is the single place connection options are built, so a budget set
-// anywhere else would not apply to pooled or unpooled connections.
+// chOptions is the single place the executor builds connection options, so a
+// budget set anywhere else would not apply to pooled or unpooled executor
+// connections. The warehouse provisioner opens its own short-lived DDL
+// connection (internal/api/warehouse_sync.go) and keeps the driver default,
+// which is acceptable for a connect-and-grant path. The assertion is structural
+// by choice: proving the deadline behaviourally would need a fake
+// native-protocol server, which is not worth the upkeep.
 func TestChOptionsCarriesReadBudget(t *testing.T) {
 	opts := chOptions(models.ConnectorConfig{Host: "127.0.0.1", Port: 9440, User: "u"})
 

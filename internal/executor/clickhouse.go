@@ -44,8 +44,8 @@ var clickHouseConnectTimeout = 2 * time.Minute
 // It is a ceiling, not a query budget. A connector timeout becomes a context
 // deadline, and the driver lets a context deadline override this value, so
 // configured timeouts are unaffected and stay shorter. The value matches the
-// HTTP long-running response deadline so the transport and the socket agree on
-// the longest a single run may take.
+// HTTP long-running response deadline (internal/api/long_running_response.go)
+// so the transport and the socket agree on the longest a single run may take.
 //
 // It is a var rather than a const only so tests can shrink the budget.
 var clickHouseQueryReadTimeout = 30 * time.Minute
