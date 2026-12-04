@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -65,6 +67,34 @@ func IsClickHouseAccessDenied(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "access_denied") || strings.Contains(msg, "not enough privileges")
+}
+
+// IsClickHouseReadTimeout reports whether err is the driver's socket read
+// deadline firing while a query was running: the client stopped waiting for
+// bytes and abandoned a query the server may still be executing. It is not a
+// query timeout — a connector timeout (or any caller context deadline) surfaces
+// as context.DeadlineExceeded instead.
+//
+// It is only meaningful for errors returned by Execute. Connect and handshake
+// failures share the "i/o timeout" text and must keep their own handling.
+func IsClickHouseReadTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
+	// context.DeadlineExceeded implements net.Error with Timeout() == true, so
+	// the structural checks below would classify a query deadline as a socket
+	// deadline. The two need different user-facing text, so exclude it first.
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "i/o timeout")
 }
 
 type ClickHouseExecutor struct {

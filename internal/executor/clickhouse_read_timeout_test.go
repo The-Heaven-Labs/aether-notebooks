@@ -1,6 +1,11 @@
 package executor
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
 	"testing"
 	"time"
 
@@ -31,4 +36,24 @@ func TestChOptionsCarriesReadBudget(t *testing.T) {
 
 	require.Equal(t, clickHouseQueryReadTimeout, opts.ReadTimeout)
 	require.Equal(t, clickHouseConnectTimeout, opts.DialTimeout)
+}
+
+func TestIsClickHouseReadTimeout(t *testing.T) {
+	deadlineErr := fmt.Errorf(
+		"rows: query processing: failed to read packet from 203.0.113.10:9440 (conn_id=4): %w",
+		&net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded},
+	)
+
+	require.True(t, IsClickHouseReadTimeout(deadlineErr), "wrapped socket deadline")
+	require.True(t, IsClickHouseReadTimeout(errors.New(
+		"read: read tcp 10.0.0.1:5000->203.0.113.10:9440: i/o timeout",
+	)), "driver message fallback")
+
+	require.False(t, IsClickHouseReadTimeout(nil))
+	require.False(t, IsClickHouseReadTimeout(context.Canceled), "cancellation is not a read timeout")
+	require.False(t, IsClickHouseReadTimeout(context.DeadlineExceeded), "a query deadline is not a socket read timeout")
+	require.False(t, IsClickHouseReadTimeout(fmt.Errorf("query: %w", context.DeadlineExceeded)), "wrapped query deadline")
+	require.False(t, IsClickHouseReadTimeout(errors.New(
+		"Code: 60. DB::Exception: Table default.missing does not exist",
+	)), "server exceptions are not read timeouts")
 }
