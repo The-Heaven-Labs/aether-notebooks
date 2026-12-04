@@ -173,18 +173,28 @@ func TestIsClickHouseReadTimeout(t *testing.T) {
 	// Only the structural branch can satisfy this case: the message avoids the
 	// "i/o timeout" fallback text entirely.
 	require.True(t, IsClickHouseReadTimeout(deadlineOnlyErr{}), "structural deadline without fallback text")
+	require.True(t, IsClickHouseReadTimeout(timeoutErr{}), "net.Error timeout without fallback text")
 	require.False(t, IsClickHouseReadTimeout(errors.New(
 		"Code: 60. DB::Exception: Table default.missing does not exist",
 	)), "server exceptions are not read timeouts")
 }
 
-// deadlineOnlyErr satisfies the structural deadline check while deliberately
-// avoiding the "i/o timeout" message fallback, so the assertion above fails if
-// either structural branch is removed.
+// deadlineOnlyErr satisfies the os.ErrDeadlineExceeded structural check while
+// deliberately avoiding the "i/o timeout" message fallback, so the assertion
+// above fails if that branch is removed.
 type deadlineOnlyErr struct{}
 
 func (deadlineOnlyErr) Error() string        { return "connection dropped" }
 func (deadlineOnlyErr) Is(target error) bool { return target == os.ErrDeadlineExceeded }
+
+// timeoutErr satisfies the net.Error structural branch (net.Error requires both
+// Timeout and Temporary) while avoiding the "i/o timeout" fallback text, so the
+// assertion above fails if that branch is removed.
+type timeoutErr struct{}
+
+func (timeoutErr) Error() string   { return "connection dropped" }
+func (timeoutErr) Timeout() bool   { return true }
+func (timeoutErr) Temporary() bool { return true }
 ```
 
 - [ ] **Step 2: Run the test and confirm it fails**
