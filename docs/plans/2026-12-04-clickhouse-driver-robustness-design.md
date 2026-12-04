@@ -203,10 +203,13 @@ The value is a `var` rather than a `const` only so tests can shrink it, matching
 Add:
 
 ```go
-// IsClickHouseReadTimeout reports whether err is a socket read deadline firing
-// mid-query: the client stopped waiting for bytes and abandoned a query the
-// server may still be running. It is not a query timeout — a connector timeout
-// or context deadline surfaces as context.DeadlineExceeded instead.
+// IsClickHouseReadTimeout reports whether err is the driver's result-read
+// deadline firing: the client spent its budget for reading a result set and
+// abandoned one the server may still be producing. The deadline is armed once
+// per read phase, so it can fire while rows are still streaming — it does not
+// mean the wire went quiet. It is not a query timeout — a connector timeout or
+// context deadline surfaces as context.DeadlineExceeded instead. Connect-phase
+// failures are excluded before the structural checks.
 func IsClickHouseReadTimeout(err error) bool
 ```
 
@@ -299,7 +302,8 @@ produces them.
 
 - **Read budget.** No API change. Connectors with `timeout_seconds > 0` behave
   identically (their context deadline is shorter and still wins). Connectors with
-  `0` gain the ability to run past five minutes of silence, bounded at 30.
+  `0` gain the ability to run past five minutes of result-read time, bounded at
+  30.
   Server-side resource use is unchanged — the query was already running there.
 - **Error text.** Two new user-facing strings replace a raw driver error. No
   client parses the message; the HTTP status is unchanged (422).
