@@ -29,7 +29,10 @@ topology, or connector configuration.
 
 ### Mechanism
 
-`chOptions` builds every ClickHouse connection and sets only `DialTimeout`:
+`chOptions` builds every executor connection and sets only `DialTimeout` (the
+warehouse provisioner opens its own short-lived DDL connection in
+`internal/api/warehouse_sync.go`, which keeps the driver default and is out of
+scope here):
 
 ```go
 opts := &clickhouse.Options{
@@ -175,11 +178,12 @@ Why a ceiling rather than a per-connector value:
   context deadline, and the driver lets a context deadline override
   `ReadTimeout`. Connector timeouts keep working exactly as before and stay
   shorter than the ceiling.
-- **It keeps the connection pool stable.** `ConnPool` keys entries by
-  `(endpoint, user)` and fingerprints connection-affecting config. Deriving
-  `ReadTimeout` from `timeout_seconds` would mean that editing a connector's
-  timeout invalidates every pooled connection for that identity. A constant does
-  not.
+- **It keeps the connection pool honest.** `ConnPool` keys entries by
+  `(endpoint, user)` and fingerprints only credential-affecting fields (host,
+  port, user, password, database, SSL mode). Deriving `ReadTimeout` from
+  `timeout_seconds` would therefore go undetected when a timeout is edited: the
+  pooled connection would keep the old deadline until eviction. A constant has
+  no such staleness.
 - **It matches the transport.** The HTTP layer already grants long-running cell
   responses a 30-minute write deadline. Two different ceilings for the same run
   is what produced the confusion; one ceiling is defensible.
