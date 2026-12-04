@@ -501,6 +501,7 @@ In `internal/executor/clickhouse_array_test.go`, inside the `TestChAllocDest` ca
 		{"named tuple stays a map", "Tuple(a UInt64, b String)", new(map[string]any)},
 		{"named tuple with type params stays a map", "Tuple(count UInt64, p50 Decimal(18, 4))", new(map[string]any)},
 		{"named tuple with array element stays a map", "Tuple(a Array(UInt8))", new(map[string]any)},
+		{"named tuple with a nullable element stays a map", "Tuple(a Nullable(UInt64))", new(map[string]any)},
 		{"unnamed tuple is positional", "Tuple(UInt64, UInt64, UUID)", new([]any)},
 		{"nullable unnamed tuple is positional", "Nullable(Tuple(UInt64, UInt64, UUID))", ptrTo(new([]any))},
 ```
@@ -535,7 +536,9 @@ First, in `internal/executor/clickhouse.go`, add this helper immediately after `
 // the tuple's parentheses — declares element names. chTupleIsNamed takes a full
 // Tuple(...)/Nested(...) type, so the element list must be wrapped back into one:
 // passing it directly would be misread at the first parameterised element type
-// (for example Decimal(10, 2)).
+// (for example Decimal(10, 2)). Do not use it where the argument is already a
+// full Tuple(...)/Nested(...) type (the array path calls chTupleIsNamed
+// directly), or it would be wrapped twice.
 func chTupleInnerIsNamed(inner string) bool {
 	return chTupleIsNamed("Tuple(" + inner + ")")
 }
@@ -682,11 +685,15 @@ go test ./internal/executor/ -run 'TestClickHouseScalarTupleExecute' -count=1 -v
 Then, manually, through the same executor path or the API:
 
 ```sql
-SELECT * EXCEPT creation_tid, removal_tid FROM system.parts LIMIT 1;
+SELECT * EXCEPT (creation_tid, removal_tid) FROM system.parts LIMIT 1;
 ```
 
 Expected: rows returned. Before the fix, `SELECT *` failed on `creation_tid`, and
 `SELECT * EXCEPT creation_tid` failed on `removal_tid`.
+
+Parenthesise the `EXCEPT` list: on this server version `EXCEPT a, b` drops only
+the first name and re-projects the second, so `removal_tid` would still be
+selected (twice).
 
 - [ ] **Step 5: Commit**
 
