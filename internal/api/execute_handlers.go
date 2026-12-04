@@ -189,6 +189,15 @@ func (s *Server) handleExecuteCell(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Resolve the per-cell output cap before the mode is decided: a failure here
+	// is an HTTP error on both paths, and an asynchronous caller must never be
+	// told 202 for a run that cannot start.
+	cellMaxBytes, capErr := s.orgCellOutputMaxBytes(context.WithoutCancel(r.Context()), claims.OrgID)
+	if capErr != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load output limits")
+		return
+	}
+
 	run := cellExecution{
 		OrgID:         claims.OrgID,
 		NotebookID:    nbID,
@@ -205,6 +214,7 @@ func (s *Server) handleExecuteCell(w http.ResponseWriter, r *http.Request) {
 		ServiceName:   serviceName,
 		CHUser:        chUser,
 		MaxRows:       maxRows,
+		MaxBytes:      cellMaxBytes,
 		TimeoutSecs:   timeout,
 		ConnectTimeMS: connectTime,
 		StartedAt:     startTime,

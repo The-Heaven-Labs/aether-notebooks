@@ -31,6 +31,7 @@ type cellExecution struct {
 	ServiceName   string
 	CHUser        string
 	MaxRows       int
+	MaxBytes      int64 // per-cell output byte cap, resolved by the handler
 	TimeoutSecs   int
 	ConnectTimeMS int64
 	StartedAt     time.Time
@@ -63,9 +64,9 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 	execCtx, execCancel := context.WithCancel(bgCtx)
 	s.hub.SetCancelFunc(run.CellID, execCancel)
 	// Release the run's context and hub state as soon as execution ends, and
-	// keep the deferred call as a safety net for the early return above and for
-	// panics. It is idempotent so the deferred call cannot delete the marker of a
-	// re-run of the same cell that started during the completion tail.
+	// keep the deferred call as a safety net for panics. It is idempotent so the
+	// deferred call cannot delete the marker of a re-run of the same cell that
+	// started during the completion tail.
 	cleaned := false
 	cleanup := func() {
 		if cleaned {
@@ -90,13 +91,6 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 		defer timeoutCancel()
 	}
 
-	// Resolve the org's per-cell output byte cap before announcing the run, so a
-	// lookup failure never leaves the cell marked as running.
-	cellMaxBytes, capErr := s.orgCellOutputMaxBytes(bgCtx, run.OrgID)
-	if capErr != nil {
-		return cellRunOutcome{Status: http.StatusInternalServerError, Message: "failed to load output limits"}
-	}
-
 	execStart := time.Now()
 	s.hub.Broadcast(run.NotebookID, map[string]any{
 		"type": "cell_executing", "cell_id": run.CellID,
@@ -105,7 +99,7 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 	s.hub.SetRunning(run.CellID, run.NotebookID, execStart)
 
 	queryStart := time.Now()
-	result, execErr := run.Exec.Execute(execCtx, run.Source, run.Parameters, executor.OutputLimits{MaxBytes: cellMaxBytes, MaxRows: run.MaxRows})
+	result, execErr := run.Exec.Execute(execCtx, run.Source, run.Parameters, executor.OutputLimits{MaxBytes: run.MaxBytes, MaxRows: run.MaxRows})
 	wasCancelled := execCtx.Err() != nil
 	cleanup()
 
