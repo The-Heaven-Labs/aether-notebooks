@@ -125,7 +125,11 @@ The handler then either writes the result (`200`) or returns `202` immediately.
 
 ### 2.4 Broadcast payload
 
-`cell_output` gains fields that already exist on the synchronous response:
+`cell_output` gains run metadata so a client that ran a cell asynchronously can
+apply the same result the synchronous response used to carry. `metrics` and
+`routing` are the exact values the response returns; `execution_id` and the
+top-level `total_time_ms` are broadcast-only, because a response belongs to the
+request that issued it and needs no correlation id.
 
 ```json
 {
@@ -134,17 +138,23 @@ The handler then either writes the result (`200`) or returns `202` immediately.
   "outputs": [ … ],
   "user_email": "…",
   "execution_id": "…",
-  "total_time_ms": 1234,
+  "total_time_ms": 1206,
   "metrics": { "connect_time_ms": 4, "query_time_ms": 1200, "render_time_ms": 2, "total_time_ms": 1206 },
   "routing": { "warehouse_id": "…", "warehouse_name": "…", "connector_id": "…", "connector_name": "…", "ch_user": "…" }
 }
 ```
 
-All additions are optional and additive: an older client ignores them, and the
-running user's UI can now apply the same metrics and routing it receives from an
-HTTP response. Error completions carry the same envelope with an error output and
-the classified message, so a failed asynchronous run is as legible as a failed
-synchronous one.
+The top-level `total_time_ms` and `metrics.total_time_ms` are the same
+measurement: the first is for clients that only need the duration, the second
+completes the breakdown. The numbers are sampled at different points, not
+additive parts: `render_time_ms` covers rendering and persisting the output and
+stops before the broadcast, while `total_time_ms` is taken before the persist.
+
+All additions are optional and additive: an older client ignores them. Error
+completions carry `execution_id` and `total_time_ms` with an error output and the
+classified message, but omit `metrics` and `routing` — the synchronous error
+response has never carried them either, so a failed asynchronous run is exactly
+as legible as a failed synchronous one.
 
 ### 2.5 Running marker
 
