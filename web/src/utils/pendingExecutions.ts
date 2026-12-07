@@ -52,6 +52,11 @@ export class PendingExecutions {
     })
   }
 
+  /**
+   * Records that a run reported a result. With no execution id the message
+   * cannot be attributed, so every run recorded for the cell is cleared — the
+   * deliberate trade-off of supporting a server that sends no id.
+   */
   finish(executionId: string | undefined, cellId: string): void {
     const ids = this.byCell.get(cellId)
     const finishing = executionId ? [executionId] : ids ? Array.from(ids) : []
