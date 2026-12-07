@@ -17,6 +17,7 @@ import { Cell as NotebookCell, focusCellEditorEnd, collabCache, updateCellScroll
 import { focusMarkdownCell } from '../utils/editorFocus'
 import { createFlashQueue, isAgentOrigin, resolveAgentAwareFlash, type FlashQueue } from '../utils/agentFocus'
 import { clearDirtyForSyncedCells, mergeServerCell, saveDelayFor } from '../utils/mergeCells'
+import { PendingExecutions, newExecutionId } from '../utils/pendingExecutions'
 import { useNotebookKeyboardShortcuts } from '../hooks/useNotebookKeyboardShortcuts'
 import { ConnectorSelector } from '../components/ConnectorSelector'
 import { TOUR_ANCHOR } from '../onboarding/anchors'
@@ -36,7 +37,7 @@ const ShareModal = lazy(() => import('../components/ShareModal').then(m => ({ de
 const SessionViewer = lazy(() => import('../components/SessionViewer').then(m => ({ default: m.SessionViewer })))
 import { ErrorBanner } from '../components/ErrorBanner'
 import { CollaboratorAvatars } from '../components/CollaboratorAvatars'
-import { useNotebookWs, shouldFlashExecutingCell, type CellOutputMeta } from '../hooks/useNotebookWs'
+import { useNotebookWs, shouldFlashExecutingCell, type CellOutputMeta, type CellOutputMetrics } from '../hooks/useNotebookWs'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { NotebookChats } from '../components/NotebookChats'
 import type { AgentSessionListItem } from '../types/agent'
@@ -46,6 +47,14 @@ interface NotebookWithCells extends Notebook {
   cells: Cell[]
   can_share?: boolean
 }
+
+/**
+ * The two execute outcomes the page handles: the full result (an older server
+ * that ignored the async preference) and the acceptance of an asynchronous run.
+ */
+type ExecuteResponse =
+  | { outputs: Output[]; metrics?: CellOutputMetrics; routing?: ExecuteRouting }
+  | { status: 'running'; execution_id: string }
 
 /** Scrolls to an element, honoring the user's reduced-motion preference. */
 function scrollToCellElement(el: HTMLElement, block: ScrollLogicalPosition = 'center') {
@@ -267,7 +276,14 @@ export function NotebookPage() {
   }, [])
   const [isEditingCell, setIsEditingCell] = useState(false)
   const autoFocusCellRef = useRef(false)
-  const pendingExecRef = useRef(new Set<string>())
+  // The runs this client is waiting on, keyed by execution id: a broadcast that
+  // arrives before — or instead of — the execute response is still recognised
+  // as ours, and a collaborator's result is not.
+  const pendingExecRef = useRef(new PendingExecutions())
+  // The page does not remount on a route change, so switching notebooks (or
+  // leaving the page) must release every pending run: a waiter nobody will ever
+  // wake would otherwise keep "run all" blocked forever.
+  useEffect(() => () => pendingExecRef.current.clear(), [id])
   const dirtyCellsRef = useRef(new Set<string>())
   // Newest server state accepted per cell, as a DB `updated_at` (epoch ms).
   // Merges reject server copies older than it (a GET already in flight when a
@@ -336,18 +352,20 @@ export function NotebookPage() {
   }, [following])
 
   useNotebookWs(id, useCallback((cellId: string, outputs: Array<{ type: string; data: unknown }>, meta: CellOutputMeta) => {
-    const { userEmail, totalTimeMs } = meta
-    noteAgentActivity(userEmail)
-    setLocalCells((prev) => {
-      const metrics = totalTimeMs ? { connect_time_ms: 0, query_time_ms: 0, render_time_ms: 0, total_time_ms: totalTimeMs } : undefined
-      return prev.map((c) => (c.id === cellId ? { ...c, outputs: outputs as Output[], metrics: metrics || c.metrics } : c))
-    })
+    const ownRun = pendingExecRef.current.isOwn(meta.executionId, cellId)
+    noteAgentActivity(meta.userEmail)
+    const metrics = meta.metrics ?? (meta.totalTimeMs
+      ? { connect_time_ms: 0, query_time_ms: 0, render_time_ms: 0, total_time_ms: meta.totalTimeMs }
+      : undefined)
+    setLocalCells((prev) =>
+      prev.map((c) => (c.id === cellId ? { ...c, outputs: outputs as Output[], metrics: metrics || c.metrics } : c)),
+    )
     // A WS output is a newer run (possibly from another user): the HTTP
     // routing metadata we hold for this cell is stale and must not keep
     // attributing the new outputs to an older endpoint. The runner's own
-    // broadcast is exempt: it is a second transport for the same HTTP result
-    // and can arrive after the execute response set the routing.
-    if (!pendingExecRef.current.has(cellId)) {
+    // broadcast is exempt: it is a second transport for the same result and
+    // must not erase the routing the response (or this message) supplied.
+    if (!ownRun) {
       setCellRouting((prev) => {
         if (!(cellId in prev)) return prev
         const next = { ...prev }
@@ -361,14 +379,20 @@ export function NotebookPage() {
       return next
     })
     setCellRunAt((prev) => ({ ...prev, [cellId]: new Date() }))
-    if (!pendingExecRef.current.has(cellId)) {
-      const action = resolveAgentAwareFlash({ userEmail, followsUser: !!shouldScroll(userEmail) })
+    if (ownRun) {
+      // The runner's own result: keep (or set) the routing chip it belongs to.
+      if (meta.routing) {
+        setCellRouting((prev) => ({ ...prev, [cellId]: meta.routing as ExecuteRouting }))
+      }
+    } else {
+      const action = resolveAgentAwareFlash({ userEmail: meta.userEmail, followsUser: !!shouldScroll(meta.userEmail) })
       if (action === 'queue') {
         agentFlashRef.current?.push(cellId)
       } else if (action === 'flash') {
         flashCell(cellId)
       }
     }
+    pendingExecRef.current.finish(meta.executionId, cellId)
   }, [shouldScroll, noteAgentActivity]), useCallback((cellId: string, metadata: Record<string, unknown>, userEmail?: string) => {
     noteAgentActivity(userEmail)
     setLocalCells((prev) =>
@@ -451,7 +475,11 @@ export function NotebookPage() {
       })
     }
   }, []), useCallback(() => {
-    // A dropped notebook socket may have missed cell updates while offline.
+    // A dropped notebook socket may have missed cell updates while offline —
+    // including the result of a run still in flight. Release every pending run
+    // (a waiter nobody will wake would block "run all" forever) and refetch to
+    // resync what the broadcast could no longer deliver.
+    pendingExecRef.current.clear()
     qc.invalidateQueries({ queryKey: ['notebook', id] })
   }, [id, qc]))
 
@@ -1060,7 +1088,9 @@ export function NotebookPage() {
   }, [id])
 
   const saveAndRun = useCallback(
-    async (cellId: string): Promise<boolean> => {
+    // "Run all" passes `waitForCompletion` so cells execute one at a time;
+    // a single run returns as soon as the server has accepted it.
+    async (cellId: string, options?: { waitForCompletion?: boolean }): Promise<boolean> => {
       const cells = localCellsRef.current
       const params = paramValuesRef.current
       const nbConnectorId = notebookConnectorIdRef.current
@@ -1082,31 +1112,51 @@ export function NotebookPage() {
 
       await api.put(`/api/v1/notebooks/${id}/cells/${cellId}`, { source: cell.source })
 
+      const executionId = newExecutionId()
+      pendingExecRef.current.start(executionId, cellId)
+      // Register the completion awaiter before sending: a fast run can report
+      // its result before the HTTP response resolves, and a waiter registered
+      // afterwards would never be woken.
+      const completed = pendingExecRef.current.wait(executionId)
       setRunningCells((s) => ({ ...s, [cellId]: Date.now() }))
-      pendingExecRef.current.add(cellId)
       try {
-        const result = await api.post<{
-          outputs: Output[]
-          metrics?: { connect_time_ms: number; query_time_ms: number; render_time_ms: number; total_time_ms: number }
-          routing?: ExecuteRouting
-        }>(
+        const result = await api.post<ExecuteResponse>(
           `/api/v1/notebooks/${id}/cells/${cellId}/execute`,
           { parameters: params },
+          { async: true, executionId },
         )
-        setLocalCells((prev) =>
-          prev.map((c) => (c.id === cellId ? { ...c, outputs: result.outputs, metrics: result.metrics } : c)),
-        )
-        setCellRouting((prev) => {
-          const next = { ...prev }
-          if (result.routing) next[cellId] = result.routing
-          else delete next[cellId]
-          return next
-        })
-        setCellRunAt((prev) => ({ ...prev, [cellId]: new Date() }))
+
+        if ('outputs' in result) {
+          // The server ignored the preference (an older build): finish inline.
+          setLocalCells((prev) =>
+            prev.map((c) => (c.id === cellId ? { ...c, outputs: result.outputs, metrics: result.metrics } : c)),
+          )
+          setCellRouting((prev) => {
+            const next = { ...prev }
+            if (result.routing) next[cellId] = result.routing
+            else delete next[cellId]
+            return next
+          })
+          setCellRunAt((prev) => ({ ...prev, [cellId]: new Date() }))
+          pendingExecRef.current.finish(executionId, cellId)
+          setRunningCells((s) => {
+            const next = { ...s }
+            delete next[cellId]
+            return next
+          })
+        } else if (options?.waitForCompletion) {
+          // Asynchronous run: block "run all" until the socket reports the
+          // result, so cells keep executing one at a time.
+          await completed
+        }
+
         emitTourEvent('cell.run')
         return true
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Execution failed'
+        // A transport failure can arrive with an empty message (for example a
+        // proxy's non-JSON error page over HTTP/2, which has no status text);
+        // never render an error box with nothing in it.
+        const msg = err instanceof Error && err.message ? err.message : 'Execution failed'
         setLocalCells((prev) =>
           prev.map((c) =>
             c.id === cellId ? { ...c, outputs: [{ type: 'error', data: msg }] } : c,
@@ -1120,14 +1170,13 @@ export function NotebookPage() {
           delete next[cellId]
           return next
         })
-        return false
-      } finally {
-        setTimeout(() => pendingExecRef.current.delete(cellId), 3000)
+        pendingExecRef.current.finish(executionId, cellId)
         setRunningCells((s) => {
           const next = { ...s }
           delete next[cellId]
           return next
         })
+        return false
       }
     },
     [id],
@@ -1136,7 +1185,7 @@ export function NotebookPage() {
   const runAll = useCallback(async () => {
     const cells = localCellsRef.current
     for (const cell of cells) {
-      if (cell.type === 'code') await saveAndRun(cell.id)
+      if (cell.type === 'code') await saveAndRun(cell.id, { waitForCompletion: true })
     }
   }, [saveAndRun])
 

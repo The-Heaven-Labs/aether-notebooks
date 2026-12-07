@@ -1306,6 +1306,11 @@ export class PendingExecutions {
     })
   }
 
+  /**
+   * Records that a run reported a result. With no execution id the message
+   * cannot be attributed, so every run recorded for the cell is cleared — the
+   * deliberate trade-off of supporting a server that sends no id.
+   */
   finish(executionId: string | undefined, cellId: string): void {
     const ids = this.byCell.get(cellId)
     const finishing = executionId ? [executionId] : ids ? Array.from(ids) : []
@@ -1535,53 +1540,83 @@ git commit -m "feat(web): forward execution metadata from cell results"
 
 **Files:**
 - Modify: `web/src/pages/NotebookPage.tsx`
+- Modify: `web/src/hooks/useNotebookWs.ts` (parameter type of the scroll policy only)
 
 - [ ] **Step 1: Replace the pending flag with the registry**
 
-In `web/src/pages/NotebookPage.tsx`:
-
-- Add imports:
+In `web/src/pages/NotebookPage.tsx`, add the imports:
 
 ```ts
 import { PendingExecutions, newExecutionId } from '../utils/pendingExecutions'
-import type { CellOutputMeta } from '../hooks/useNotebookWs'
+import { useNotebookWs, shouldFlashExecutingCell, type CellOutputMeta, type CellOutputMetrics } from '../hooks/useNotebookWs'
 ```
 
-- Replace `const pendingExecRef = useRef(new Set<string>())` with:
+Replace `const pendingExecRef = useRef(new Set<string>())` with:
 
 ```ts
+  // The runs this client is waiting on, keyed by execution id: a broadcast that
+  // arrives before — or instead of — the execute response is still recognised
+  // as ours, and a collaborator's result is not.
   const pendingExecRef = useRef(new PendingExecutions())
+  // The page does not remount on a route change, so switching notebooks (or
+  // leaving the page) must release every pending run: a waiter nobody will ever
+  // wake would otherwise keep "run all" blocked forever.
+  useEffect(() => () => pendingExecRef.current.clear(), [id])
 ```
 
-- The registry exposes `has(cellId)`, so every existing read-only guard keeps
-  working unchanged. Only the two mutation sites change: `.add(cellId)` becomes
-  `.start(executionId, cellId)` and `.delete(cellId)` becomes
-  `.finish(executionId, cellId)` — both edited in Steps 2 and 3.
+The registry exposes `has(cellId)`, so the existing read-only guards keep
+working unchanged — with one exception. `shouldFlashExecutingCell` was typed
+`Set<string>`, which the registry does not satisfy: `tsc -b` rejects the call,
+and a cast would claim a `Set` the object is not. Widen the parameter in
+`web/src/hooks/useNotebookWs.ts` to the single method the policy reads. A `Set`
+still satisfies it, so the existing hook tests stand:
+
+```ts
+/** The only part of the pending-run registry the scroll policy reads. */
+export interface PendingCellLookup {
+  has(cellId: string): boolean
+}
+
+export function shouldFlashExecutingCell(userEmail: string | undefined, pendingExec: PendingCellLookup, cellId: string): boolean {
+```
+
+Only the two mutation sites change: `.add(cellId)` becomes
+`.start(executionId, cellId)` and `.delete(cellId)` becomes
+`.finish(executionId, cellId)` — both edited in Steps 2 and 3.
 
 - [ ] **Step 2: Apply the broadcast metadata**
 
-Replace the `useNotebookWs` output callback header:
+Replace the body of the `useNotebookWs` output callback with:
 
 ```ts
   useNotebookWs(id, useCallback((cellId: string, outputs: Array<{ type: string; data: unknown }>, meta: CellOutputMeta) => {
-```
-
-Inside that callback:
-
-- `noteAgentActivity(userEmail)` becomes `noteAgentActivity(meta.userEmail)`.
-- The `metrics` computation becomes:
-
-```ts
-      const metrics = meta.metrics ?? (meta.totalTimeMs
-        ? { connect_time_ms: 0, query_time_ms: 0, render_time_ms: 0, total_time_ms: meta.totalTimeMs }
-        : undefined)
-```
-
-- Add `const ownRun = pendingExecRef.current.isOwn(meta.executionId, cellId)` as the first statement of the callback body.
-- In the routing block, replace its guard `if (!pendingExecRef.current.has(cellId))` with `if (!ownRun)`.
-- Replace the entire trailing flash block (the one guarded by `if (!pendingExecRef.current.has(cellId))` that calls `resolveAgentAwareFlash`) with:
-
-```ts
+    const ownRun = pendingExecRef.current.isOwn(meta.executionId, cellId)
+    noteAgentActivity(meta.userEmail)
+    const metrics = meta.metrics ?? (meta.totalTimeMs
+      ? { connect_time_ms: 0, query_time_ms: 0, render_time_ms: 0, total_time_ms: meta.totalTimeMs }
+      : undefined)
+    setLocalCells((prev) =>
+      prev.map((c) => (c.id === cellId ? { ...c, outputs: outputs as Output[], metrics: metrics || c.metrics } : c)),
+    )
+    // A WS output is a newer run (possibly from another user): the HTTP
+    // routing metadata we hold for this cell is stale and must not keep
+    // attributing the new outputs to an older endpoint. The runner's own
+    // broadcast is exempt: it is a second transport for the same result and
+    // must not erase the routing the response (or this message) supplied.
+    if (!ownRun) {
+      setCellRouting((prev) => {
+        if (!(cellId in prev)) return prev
+        const next = { ...prev }
+        delete next[cellId]
+        return next
+      })
+    }
+    setRunningCells((prev) => {
+      const next = { ...prev }
+      delete next[cellId]
+      return next
+    })
+    setCellRunAt((prev) => ({ ...prev, [cellId]: new Date() }))
     if (ownRun) {
       // The runner's own result: keep (or set) the routing chip it belongs to.
       if (meta.routing) {
@@ -1596,18 +1631,32 @@ Inside that callback:
       }
     }
     pendingExecRef.current.finish(meta.executionId, cellId)
+  }, [shouldScroll, noteAgentActivity]), /* …the other callbacks… */ useCallback(() => {
+    // A dropped notebook socket may have missed cell updates while offline —
+    // including the result of a run still in flight. Release every pending run
+    // (a waiter nobody will wake would block "run all" forever) and refetch to
+    // resync what the broadcast could no longer deliver.
+    pendingExecRef.current.clear()
+    qc.invalidateQueries({ queryKey: ['notebook', id] })
+  }, [id, qc]))
 ```
+
+The last callback is `onReconnect`: a lost `cell_output` would otherwise leave
+a waiter that no broadcast can ever resolve.
 
 - [ ] **Step 3: Send the preference and handle 202**
 
-In `saveAndRun` (the function that PUTs the source and POSTs `/execute`), add a parameter so "run all" can wait for completion:
+In `saveAndRun`, add a parameter so "run all" can wait for completion:
 
 ```ts
   const saveAndRun = useCallback(
+    // "Run all" passes `waitForCompletion` so cells execute one at a time;
+    // a single run returns as soon as the server has accepted it.
     async (cellId: string, options?: { waitForCompletion?: boolean }): Promise<boolean> => {
 ```
 
-Replace the pending/running/posting block with:
+Replace the running/pending/posting block (everything after the source `PUT`)
+with:
 
 ```ts
       const executionId = newExecutionId()
@@ -1660,6 +1709,8 @@ Replace the pending/running/posting block with:
             c.id === cellId ? { ...c, outputs: [{ type: 'error', data: msg }] } : c,
           ),
         )
+        // The failed run produced no endpoint: drop any chip from an earlier
+        // successful run so it cannot be read as this run's routing.
         setCellRouting((prev) => {
           if (!(cellId in prev)) return prev
           const next = { ...prev }
@@ -1674,24 +1725,30 @@ Replace the pending/running/posting block with:
         })
         return false
       }
+    },
+    [id],
+  )
 ```
 
-Delete the old `finally` block entirely: with asynchronous execution the cell stops running when the socket reports the result, not when the request returns.
+Delete the old `finally` block entirely: it held the `pendingExecRef`
+mutation and the three-second cleanup timer, and with asynchronous execution the
+cell stops running when the socket reports the result, not when the request
+returns.
 
 - [ ] **Step 4: Declare the response type**
 
-Add near the other local types at the top of `NotebookPage.tsx`:
+Add near the other local types at the top of `NotebookPage.tsx`. Do **not**
+declare a local metrics type: `CellOutputMetrics` is what the socket now
+delivers, and `tsconfig.app.json` sets `noUnusedLocals`, so a duplicate
+declaration fails `tsc -b`.
 
 ```ts
-type ExecuteMetrics = {
-  connect_time_ms: number
-  query_time_ms: number
-  render_time_ms: number
-  total_time_ms: number
-}
-
+/**
+ * The two execute outcomes the page handles: the full result (an older server
+ * that ignored the async preference) and the acceptance of an asynchronous run.
+ */
 type ExecuteResponse =
-  | { outputs: Output[]; metrics?: ExecuteMetrics; routing?: ExecuteRouting }
+  | { outputs: Output[]; metrics?: CellOutputMetrics; routing?: ExecuteRouting }
   | { status: 'running'; execution_id: string }
 ```
 
@@ -1703,31 +1760,39 @@ In `runAll`, change the call:
       if (cell.type === 'code') await saveAndRun(cell.id, { waitForCompletion: true })
 ```
 
-- [ ] **Step 6: Fix the remaining call sites**
-
-Search for `pendingExecRef.current` in the file and confirm every remaining use is `has(...)` or the three new methods (`start`, `finish`, `wait`). Run:
+- [ ] **Step 6: No stale mutations**
 
 ```bash
 rg -n "pendingExecRef\.current" web/src/pages/NotebookPage.tsx
 ```
 
-Expected: no `.add(` and no `.delete(` calls remain.
+Expected: no `.add(` and no `.delete(`; only `has`, `start`, `finish`,
+`wait` and `clear`.
 
 - [ ] **Step 7: Verify the frontend**
-
-Run:
 
 ```bash
 cd web && npm run build
 cd web && npx vitest run src/hooks/useNotebookWs.test.ts src/utils/pendingExecutions.test.ts
 ```
 
-Expected: PASS. `npm run build` runs `tsc -b`, which is stricter than the test runner and will catch a missed call site.
+Expected: PASS. `npm run build` runs `tsc -b`, which is stricter than the test
+runner and will catch a missed call site.
+
+**Known consequence for `src/pages/NotebookPage.test.tsx`:** the test "a
+runner's own WS cell_output broadcast does not clear the routing chip" fed an
+id-less broadcast after a synchronous (200) response, which only stayed
+attributable through the three-second grace this task removes. With attribution
+now coming from the execution id, that message is indistinguishable from a
+collaborator's, while its sibling ("a collaborator WS cell_output clears the
+routing chip") still passes because the pending entry is cleared immediately.
+The follow-up is to move that test to the asynchronous contract: the handler
+answers 202 and the broadcast echoes the request's `execution_id`.
 
 - [ ] **Step 8: Commit**
 
 ```bash
-git add web/src/pages/NotebookPage.tsx
+git add web/src/pages/NotebookPage.tsx web/src/hooks/useNotebookWs.ts docs/plans/2026-12-04-async-cell-execution-plan.md
 git commit -m "feat(web): run cells asynchronously and follow the socket result"
 ```
 

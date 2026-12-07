@@ -2,11 +2,16 @@ import { useEffect, useRef, useCallback } from 'react'
 import { getToken } from '../api/client'
 import { getWsUrl } from '../config'
 
+/** The only part of the pending-run registry the scroll policy reads. */
+export interface PendingCellLookup {
+  has(cellId: string): boolean
+}
+
 // Scroll policy for run start: agent-initiated runs scroll into view (the
 // viewer is not necessarily positioned at the cell), while human self-runs do
 // not force a scroll (the runner is already looking at the cell). Locally
 // initiated runs (pendingExec) never scroll.
-export function shouldFlashExecutingCell(userEmail: string | undefined, pendingExec: Set<string>, cellId: string): boolean {
+export function shouldFlashExecutingCell(userEmail: string | undefined, pendingExec: PendingCellLookup, cellId: string): boolean {
   return userEmail === 'agent@aether' && !pendingExec.has(cellId)
 }
 
