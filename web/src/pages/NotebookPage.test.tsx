@@ -102,12 +102,19 @@ class FakeWebSocket {
   }
 }
 
-function dispatchCellOutput(cellId: string, userEmail: string) {
+function dispatchCellOutput(cellId: string, userEmail: string, executionId?: string, routing?: unknown) {
   const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1]
   if (!ws) throw new Error('no WebSocket instance was created')
   act(() => {
     ws.onmessage?.({
-      data: JSON.stringify({ type: 'cell_output', cell_id: cellId, outputs: [], user_email: userEmail }),
+      data: JSON.stringify({
+        type: 'cell_output',
+        cell_id: cellId,
+        outputs: [],
+        user_email: userEmail,
+        ...(executionId ? { execution_id: executionId } : {}),
+        ...(routing ? { routing } : {}),
+      }),
     })
   })
 }
@@ -120,6 +127,24 @@ function dispatchCellUpdated(cellId: string, updates: Record<string, unknown>, u
     ws.onmessage?.({
       data: JSON.stringify({ type: 'cell_updated', cell_id: cellId, ...updates, user_email: userEmail }),
     })
+  })
+}
+
+/**
+ * The asynchronous contract: the server accepts the run (202) and echoes the
+ * browser-supplied execution id, which the completion broadcast then carries so
+ * the page can attribute it to its own run.
+ */
+function executeHandlerAsyncWithRouting(executionIds: string[]) {
+  return http.post('/api/v1/notebooks/:id/cells/:cellId/execute', async ({ request }) => {
+    executeCalls++
+    executeBodies.push(await request.json() as Record<string, unknown>)
+    const executionId = request.headers.get('X-Aether-Execution-Id')
+    if (executionId) executionIds.push(executionId)
+    return HttpResponse.json(
+      { status: 'running', execution_id: executionId ?? 'server-generated' },
+      { status: 202 },
+    )
   })
 }
 
@@ -173,39 +198,37 @@ describe('NotebookPage warehouse routing', () => {
 
   test("a runner's own WS cell_output broadcast does not clear the routing chip", async () => {
     localStorage.setItem('aether_token', 'test-token')
-    server.use(executeHandlerWithRouting())
+    const executionIds: string[] = []
+    server.use(executeHandlerAsyncWithRouting(executionIds))
 
     renderNotebook()
     fireEvent.click(await screen.findByRole('button', { name: 'Run cell-1' }))
-    expect(await screen.findByText('endpoint CH RW')).toBeInTheDocument()
-
     await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
-    dispatchCellOutput('cell-1', 'user-1')
+    await waitFor(() => expect(executionIds).toHaveLength(1))
 
-    // The broadcast is the same run over a second transport; the chip stays.
-    expect(screen.getByText('endpoint CH RW')).toBeInTheDocument()
+    dispatchCellOutput('cell-1', 'user-1', executionIds[0], ROUTING)
+
+    // The broadcast is the same run over the second transport: its routing is
+    // applied and kept.
+    expect(await screen.findByText('endpoint CH RW')).toBeInTheDocument()
   })
 
   test('a collaborator WS cell_output clears the routing chip', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      localStorage.setItem('aether_token', 'test-token')
-      server.use(executeHandlerWithRouting())
+    localStorage.setItem('aether_token', 'test-token')
+    const executionIds: string[] = []
+    server.use(executeHandlerAsyncWithRouting(executionIds))
 
-      renderNotebook()
-      fireEvent.click(await screen.findByRole('button', { name: 'Run cell-1' }))
-      expect(await screen.findByText('endpoint CH RW')).toBeInTheDocument()
-      await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
+    renderNotebook()
+    fireEvent.click(await screen.findByRole('button', { name: 'Run cell-1' }))
+    await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
+    await waitFor(() => expect(executionIds).toHaveLength(1))
 
-      // Expire the self-run pending marker so the next broadcast is treated as
-      // a collaborator's update.
-      await act(async () => { vi.advanceTimersByTime(3100) })
-      dispatchCellOutput('cell-1', 'bob@test.com')
+    dispatchCellOutput('cell-1', 'user-1', executionIds[0], ROUTING)
+    expect(await screen.findByText('endpoint CH RW')).toBeInTheDocument()
 
-      await waitFor(() => expect(screen.queryByText('endpoint CH RW')).toBeNull())
-    } finally {
-      vi.useRealTimers()
-    }
+    dispatchCellOutput('cell-1', 'bob@test.com', 'someone-elses-execution-id', ROUTING)
+
+    await waitFor(() => expect(screen.queryByText('endpoint CH RW')).toBeNull())
   })
 
   test('a failed re-run clears the routing chip from the previous run', async () => {

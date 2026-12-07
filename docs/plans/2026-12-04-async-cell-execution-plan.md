@@ -1779,15 +1779,24 @@ cd web && npx vitest run src/hooks/useNotebookWs.test.ts src/utils/pendingExecut
 Expected: PASS. `npm run build` runs `tsc -b`, which is stricter than the test
 runner and will catch a missed call site.
 
-**Known consequence for `src/pages/NotebookPage.test.tsx`:** the test "a
-runner's own WS cell_output broadcast does not clear the routing chip" fed an
-id-less broadcast after a synchronous (200) response, which only stayed
-attributable through the three-second grace this task removes. With attribution
-now coming from the execution id, that message is indistinguishable from a
-collaborator's, while its sibling ("a collaborator WS cell_output clears the
-routing chip") still passes because the pending entry is cleared immediately.
-The follow-up is to move that test to the asynchronous contract: the handler
-answers 202 and the broadcast echoes the request's `execution_id`.
+**The routing tests follow the new contract.**
+`src/pages/NotebookPage.test.tsx` no longer relies on the removed grace:
+`executeHandlerAsyncWithRouting` answers 202 and records the request's
+`X-Aether-Execution-Id`, and `dispatchCellOutput` takes an optional execution
+id and routing payload. "A runner's own WS cell_output broadcast does not clear
+the routing chip" sends the broadcast with the id the browser generated — its
+routing becomes the chip — and "a collaborator WS cell_output clears the routing
+chip" follows it with a broadcast carrying someone else's id, which clears it.
+Neither needs fake timers any more.
+
+**Old-server caveat.** An id-less broadcast that arrives after a synchronous
+`200` is treated as foreign: the run has already finished, and without an id
+there is nothing to match the message against. A rolling deploy with the new
+frontend and an older server can therefore clear the routing chip for a run the
+user just made, until the server that mints and echoes the execution ids is
+live. The server is the source of those ids; a client cannot tell its own
+duplicate broadcast from a collaborator's otherwise, and the previous behaviour
+only appeared to distinguish them because of a three-second timer.
 
 - [ ] **Step 8: Commit**
 
