@@ -221,7 +221,7 @@ func TestExecuteCellAsyncBroadcastsErrorEnvelope(t *testing.T) {
 		break
 	}
 
-	// Drain the background run so it cannot outlive the test server.
+	// Confirm the error output was persisted; the broadcast does not prove the best-effort UPDATE succeeded.
 	require.Eventually(t, func() bool {
 		var outputs string
 		err := srv.DB().Pool.QueryRow(context.Background(),
