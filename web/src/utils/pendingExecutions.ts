@@ -3,29 +3,48 @@
  * execution id before sending the request, so a WebSocket result that arrives
  * before the HTTP response is still recognised as its own (and one that belongs
  * to a collaborator is not).
+ *
+ * A cell may have more than one run recorded — a double-click, or "run all"
+ * firing again — and each is keyed by its execution id. The cell entry
+ * disappears only when its last run finishes.
  */
 export class PendingExecutions {
-  private readonly byId = new Map<string, string>() // executionId -> cellId
-  private readonly byCell = new Set<string>() // cells with a run in flight
+  private readonly byCell = new Map<string, Set<string>>() // cellId -> execution ids
   private readonly waiters = new Map<string, Array<() => void>>()
 
   start(executionId: string, cellId: string): void {
-    this.byId.set(executionId, cellId)
-    this.byCell.add(cellId)
+    const ids = this.byCell.get(cellId) ?? new Set<string>()
+    ids.add(executionId)
+    this.byCell.set(cellId, ids)
   }
 
-  /** True when this execution id (or, without one, this cell) is ours. */
+  /**
+   * True when this execution id belongs to a run this client started, or — when
+   * the server sends no id — when this cell has a run in flight. The fallback is
+   * a compatibility trade-off: against such a server, a collaborator's id-less
+   * result for the same cell is indistinguishable from ours.
+   */
   isOwn(executionId: string | undefined, cellId: string): boolean {
-    if (executionId) return this.byId.get(executionId) === cellId
-    return this.byCell.has(cellId)
+    const ids = this.byCell.get(cellId)
+    if (!ids) return false
+    if (executionId) return ids.has(executionId)
+    return true
   }
 
   has(cellId: string): boolean {
-    return this.byCell.has(cellId)
+    const ids = this.byCell.get(cellId)
+    return ids !== undefined && ids.size > 0
   }
 
-  /** Resolves when the matching run reports a result. */
+  /**
+   * Resolves when the matching run reports a result. It resolves immediately for
+   * an id this client is not tracking — already finished, or never started — so a
+   * caller waiting on a lost broadcast cannot hang.
+   */
   wait(executionId: string): Promise<void> {
+    if (!this.isTracked(executionId)) {
+      return Promise.resolve()
+    }
     return new Promise((resolve) => {
       const list = this.waiters.get(executionId) ?? []
       list.push(resolve)
@@ -34,20 +53,32 @@ export class PendingExecutions {
   }
 
   finish(executionId: string | undefined, cellId: string): void {
-    if (executionId) {
-      this.byId.delete(executionId)
-      const list = this.waiters.get(executionId)
-      this.waiters.delete(executionId)
-      list?.forEach((resolve) => resolve())
+    const ids = this.byCell.get(cellId)
+    const finishing = executionId ? [executionId] : ids ? Array.from(ids) : []
+    if (ids) {
+      for (const id of finishing) ids.delete(id)
+      if (ids.size === 0) this.byCell.delete(cellId)
     }
-    this.byCell.delete(cellId)
+    for (const id of finishing) this.resolveWaiters(id)
   }
 
   clear(): void {
-    this.byId.clear()
     this.byCell.clear()
     this.waiters.forEach((list) => list.forEach((resolve) => resolve()))
     this.waiters.clear()
+  }
+
+  private isTracked(executionId: string): boolean {
+    for (const ids of this.byCell.values()) {
+      if (ids.has(executionId)) return true
+    }
+    return false
+  }
+
+  private resolveWaiters(executionId: string): void {
+    const list = this.waiters.get(executionId)
+    this.waiters.delete(executionId)
+    list?.forEach((resolve) => resolve())
   }
 }
 

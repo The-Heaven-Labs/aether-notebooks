@@ -1137,10 +1137,10 @@ git commit -m "feat(web): allow requests to opt into asynchronous execution"
 
 - [ ] **Step 1: Write the failing test**
 
-Create `web/src/utils/pendingExecutions.test.ts` (six tests):
+Create `web/src/utils/pendingExecutions.test.ts` (eleven tests):
 
 ```ts
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { PendingExecutions, newExecutionId } from './pendingExecutions'
 
 describe('PendingExecutions', () => {
@@ -1190,6 +1190,55 @@ describe('PendingExecutions', () => {
   it('generates a UUID v4-shaped id', () => {
     expect(newExecutionId()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
   })
+
+  it('finish without an id clears every run recorded for the cell', () => {
+    const pending = new PendingExecutions()
+    pending.start('exec-1', 'cell-1')
+    pending.finish(undefined, 'cell-1')
+
+    expect(pending.has('cell-1')).toBe(false)
+    expect(pending.isOwn('exec-1', 'cell-1')).toBe(false)
+  })
+
+  it('finishing one run keeps a sibling run on the same cell', () => {
+    const pending = new PendingExecutions()
+    pending.start('exec-1', 'cell-1')
+    pending.start('exec-2', 'cell-1')
+    pending.finish('exec-1', 'cell-1')
+
+    expect(pending.has('cell-1')).toBe(true)
+    expect(pending.isOwn('exec-2', 'cell-1')).toBe(true)
+    expect(pending.isOwn('exec-1', 'cell-1')).toBe(false)
+  })
+
+  it('resolves immediately when waiting on a run that already finished', async () => {
+    const pending = new PendingExecutions()
+    pending.start('exec-1', 'cell-1')
+    pending.finish('exec-1', 'cell-1')
+
+    await expect(pending.wait('exec-1')).resolves.toBeUndefined()
+  })
+
+  it('releases every waiter when finishing without an id', async () => {
+    const pending = new PendingExecutions()
+    pending.start('exec-1', 'cell-1')
+    pending.start('exec-2', 'cell-1')
+    const first = pending.wait('exec-1')
+    const second = pending.wait('exec-2')
+
+    pending.finish(undefined, 'cell-1')
+
+    await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined])
+  })
+
+  it('generates a v4-shaped id without crypto.randomUUID', () => {
+    vi.stubGlobal('crypto', {})
+    try {
+      expect(newExecutionId()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
 ```
 
@@ -1208,29 +1257,48 @@ Create `web/src/utils/pendingExecutions.ts`:
  * execution id before sending the request, so a WebSocket result that arrives
  * before the HTTP response is still recognised as its own (and one that belongs
  * to a collaborator is not).
+ *
+ * A cell may have more than one run recorded — a double-click, or "run all"
+ * firing again — and each is keyed by its execution id. The cell entry
+ * disappears only when its last run finishes.
  */
 export class PendingExecutions {
-  private readonly byId = new Map<string, string>() // executionId -> cellId
-  private readonly byCell = new Set<string>() // cells with a run in flight
+  private readonly byCell = new Map<string, Set<string>>() // cellId -> execution ids
   private readonly waiters = new Map<string, Array<() => void>>()
 
   start(executionId: string, cellId: string): void {
-    this.byId.set(executionId, cellId)
-    this.byCell.add(cellId)
+    const ids = this.byCell.get(cellId) ?? new Set<string>()
+    ids.add(executionId)
+    this.byCell.set(cellId, ids)
   }
 
-  /** True when this execution id (or, without one, this cell) is ours. */
+  /**
+   * True when this execution id belongs to a run this client started, or — when
+   * the server sends no id — when this cell has a run in flight. The fallback is
+   * a compatibility trade-off: against such a server, a collaborator's id-less
+   * result for the same cell is indistinguishable from ours.
+   */
   isOwn(executionId: string | undefined, cellId: string): boolean {
-    if (executionId) return this.byId.get(executionId) === cellId
-    return this.byCell.has(cellId)
+    const ids = this.byCell.get(cellId)
+    if (!ids) return false
+    if (executionId) return ids.has(executionId)
+    return true
   }
 
   has(cellId: string): boolean {
-    return this.byCell.has(cellId)
+    const ids = this.byCell.get(cellId)
+    return ids !== undefined && ids.size > 0
   }
 
-  /** Resolves when the matching run reports a result. */
+  /**
+   * Resolves when the matching run reports a result. It resolves immediately for
+   * an id this client is not tracking — already finished, or never started — so a
+   * caller waiting on a lost broadcast cannot hang.
+   */
   wait(executionId: string): Promise<void> {
+    if (!this.isTracked(executionId)) {
+      return Promise.resolve()
+    }
     return new Promise((resolve) => {
       const list = this.waiters.get(executionId) ?? []
       list.push(resolve)
@@ -1239,20 +1307,32 @@ export class PendingExecutions {
   }
 
   finish(executionId: string | undefined, cellId: string): void {
-    if (executionId) {
-      this.byId.delete(executionId)
-      const list = this.waiters.get(executionId)
-      this.waiters.delete(executionId)
-      list?.forEach((resolve) => resolve())
+    const ids = this.byCell.get(cellId)
+    const finishing = executionId ? [executionId] : ids ? Array.from(ids) : []
+    if (ids) {
+      for (const id of finishing) ids.delete(id)
+      if (ids.size === 0) this.byCell.delete(cellId)
     }
-    this.byCell.delete(cellId)
+    for (const id of finishing) this.resolveWaiters(id)
   }
 
   clear(): void {
-    this.byId.clear()
     this.byCell.clear()
     this.waiters.forEach((list) => list.forEach((resolve) => resolve()))
     this.waiters.clear()
+  }
+
+  private isTracked(executionId: string): boolean {
+    for (const ids of this.byCell.values()) {
+      if (ids.has(executionId)) return true
+    }
+    return false
+  }
+
+  private resolveWaiters(executionId: string): void {
+    const list = this.waiters.get(executionId)
+    this.waiters.delete(executionId)
+    list?.forEach((resolve) => resolve())
   }
 }
 
@@ -1276,7 +1356,7 @@ export function newExecutionId(): string {
 - [ ] **Step 4: Run the test and confirm it passes**
 
 Run: `cd web && npx vitest run src/utils/pendingExecutions.test.ts`
-Expected: PASS (six tests).
+Expected: PASS (eleven tests).
 
 - [ ] **Step 5: Commit**
 
