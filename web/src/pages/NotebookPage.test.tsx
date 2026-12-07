@@ -15,14 +15,26 @@ vi.mock('../components/AppShell', () => ({
 }))
 
 vi.mock('../components/Cell', () => ({
-  Cell: ({ cell, onRun, onSourceChange, routing }: {
+  Cell: ({ cell, onRun, onSourceChange, routing, running, onCancel }: {
     cell: { id: string; source: string; connector_id?: string; outputs?: Array<{ type: string; data: unknown }> }
     onRun: (cellId: string) => void
     onSourceChange: (cellId: string, source: string) => void
     routing?: { connector_name?: string }
+    running?: boolean | number
+    onCancel?: (cellId: string) => void
   }) => (
-    <div id={`cell-${cell.id}`} data-testid={`cell-${cell.id}`} data-connector={cell.connector_id ?? 'inherit'}>
+    <div
+      id={`cell-${cell.id}`}
+      data-testid={`cell-${cell.id}`}
+      data-connector={cell.connector_id ?? 'inherit'}
+      data-running={running ? 'true' : 'false'}
+    >
       <button type="button" onClick={() => onRun(cell.id)}>{`Run ${cell.id}`}</button>
+      {/* Mirrors the real Cell: a running badge and, when cancellable, the stop control. */}
+      {running ? <span data-testid={`running-${cell.id}`}>Running…</span> : null}
+      {running && onCancel ? (
+        <button type="button" onClick={() => onCancel(cell.id)} aria-label="Cancel query">Cancel query</button>
+      ) : null}
       <button type="button" onClick={() => onSourceChange(cell.id, `${cell.source} + edit`)}>{`Edit ${cell.id}`}</button>
       <span data-testid={`cell-source-${cell.id}`}>{cell.source}</span>
       {routing?.connector_name && <span>{`endpoint ${routing.connector_name}`}</span>}
@@ -130,21 +142,23 @@ function dispatchCellUpdated(cellId: string, updates: Record<string, unknown>, u
   })
 }
 
+/** One accepted asynchronous run: which cell, and the id the browser named. */
+type ExecuteRun = { cellId: string; executionId: string }
+
 /**
- * The asynchronous contract: the server accepts the run (202) and echoes the
- * browser-supplied execution id, which the completion broadcast then carries so
- * the page can attribute it to its own run.
+ * The asynchronous contract: the browser asks for 202 and names the run, the
+ * server echoes that id, and the completion broadcast carries it back so the
+ * page can attribute the result to its own run.
  */
-function executeHandlerAsyncWithRouting(executionIds: string[]) {
-  return http.post('/api/v1/notebooks/:id/cells/:cellId/execute', async ({ request }) => {
+function executeHandlerAsyncWithRouting(runs: ExecuteRun[]) {
+  return http.post('/api/v1/notebooks/:id/cells/:cellId/execute', async ({ request, params }) => {
     executeCalls++
     executeBodies.push(await request.json() as Record<string, unknown>)
-    const executionId = request.headers.get('X-Aether-Execution-Id')
-    if (executionId) executionIds.push(executionId)
-    return HttpResponse.json(
-      { status: 'running', execution_id: executionId ?? 'server-generated' },
-      { status: 202 },
-    )
+    // Without this header the server would answer with the full result instead.
+    expect(request.headers.get('Prefer')).toBe('respond-async')
+    const executionId = request.headers.get('X-Aether-Execution-Id') ?? 'server-generated'
+    runs.push({ cellId: String(params.cellId), executionId })
+    return HttpResponse.json({ status: 'running', execution_id: executionId }, { status: 202 })
   })
 }
 
@@ -198,15 +212,15 @@ describe('NotebookPage warehouse routing', () => {
 
   test("a runner's own WS cell_output broadcast does not clear the routing chip", async () => {
     localStorage.setItem('aether_token', 'test-token')
-    const executionIds: string[] = []
-    server.use(executeHandlerAsyncWithRouting(executionIds))
+    const runs: ExecuteRun[] = []
+    server.use(executeHandlerAsyncWithRouting(runs))
 
     renderNotebook()
     fireEvent.click(await screen.findByRole('button', { name: 'Run cell-1' }))
     await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
-    await waitFor(() => expect(executionIds).toHaveLength(1))
+    await waitFor(() => expect(runs).toHaveLength(1))
 
-    dispatchCellOutput('cell-1', 'user-1', executionIds[0], ROUTING)
+    dispatchCellOutput('cell-1', 'user-1', runs[0].executionId, ROUTING)
 
     // The broadcast is the same run over the second transport: its routing is
     // applied and kept.
@@ -215,15 +229,15 @@ describe('NotebookPage warehouse routing', () => {
 
   test('a collaborator WS cell_output clears the routing chip', async () => {
     localStorage.setItem('aether_token', 'test-token')
-    const executionIds: string[] = []
-    server.use(executeHandlerAsyncWithRouting(executionIds))
+    const runs: ExecuteRun[] = []
+    server.use(executeHandlerAsyncWithRouting(runs))
 
     renderNotebook()
     fireEvent.click(await screen.findByRole('button', { name: 'Run cell-1' }))
     await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
-    await waitFor(() => expect(executionIds).toHaveLength(1))
+    await waitFor(() => expect(runs).toHaveLength(1))
 
-    dispatchCellOutput('cell-1', 'user-1', executionIds[0], ROUTING)
+    dispatchCellOutput('cell-1', 'user-1', runs[0].executionId, ROUTING)
     expect(await screen.findByText('endpoint CH RW')).toBeInTheDocument()
 
     dispatchCellOutput('cell-1', 'bob@test.com', 'someone-elses-execution-id', ROUTING)
@@ -247,6 +261,102 @@ describe('NotebookPage warehouse routing', () => {
 
     expect(await screen.findByText('query failed')).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByText('endpoint CH RW')).toBeNull())
+  })
+
+  test("an own-run broadcast without routing clears the previous run's chip", async () => {
+    localStorage.setItem('aether_token', 'test-token')
+    const runs: ExecuteRun[] = []
+    server.use(executeHandlerAsyncWithRouting(runs))
+
+    renderNotebook()
+    fireEvent.click(await screen.findByRole('button', { name: 'Run cell-1' }))
+    await waitFor(() => expect(runs).toHaveLength(1))
+    dispatchCellOutput('cell-1', 'user-1', runs[0].executionId, ROUTING)
+    expect(await screen.findByText('endpoint CH RW')).toBeInTheDocument()
+
+    // A second run of the same cell fails: its completion carries no routing,
+    // so the chip from the run before must not survive it.
+    fireEvent.click(screen.getByRole('button', { name: 'Run cell-1' }))
+    await waitFor(() => expect(runs).toHaveLength(2))
+    dispatchCellOutput('cell-1', 'user-1', runs[1].executionId)
+
+    await waitFor(() => expect(screen.queryByText('endpoint CH RW')).toBeNull())
+  })
+})
+
+describe('NotebookPage asynchronous execution', () => {
+  test('"run all" waits for the socket instead of the response', async () => {
+    localStorage.setItem('aether_token', 'test-token')
+    const runs: ExecuteRun[] = []
+    server.use(executeHandlerAsyncWithRouting(runs))
+
+    renderNotebook()
+    fireEvent.click(await screen.findByRole('button', { name: /Run All/ }))
+
+    await waitFor(() => expect(runs).toHaveLength(1))
+    expect(runs[0].cellId).toBe('cell-1')
+
+    // The first run is only accepted, not finished: nothing may start behind it.
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20) }) })
+    expect(runs).toHaveLength(1)
+
+    dispatchCellOutput('cell-1', 'user-1', runs[0].executionId, ROUTING)
+
+    await waitFor(() => expect(runs).toHaveLength(2))
+    expect(runs[1].cellId).toBe('cell-2')
+  })
+
+  test('a 202 keeps the cell running until its broadcast arrives', async () => {
+    localStorage.setItem('aether_token', 'test-token')
+    const runs: ExecuteRun[] = []
+    server.use(executeHandlerAsyncWithRouting(runs))
+
+    renderNotebook()
+    expect(await screen.findByTestId('cell-cell-1')).toHaveAttribute('data-running', 'false')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Run cell-1' }))
+    await waitFor(() => expect(runs).toHaveLength(1))
+
+    // The response merely accepted the run: the cell is still running, and it
+    // is cancellable.
+    expect(screen.getByTestId('cell-cell-1')).toHaveAttribute('data-running', 'true')
+    expect(screen.getByTestId('running-cell-1')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cancel query' })).toBeInTheDocument()
+
+    dispatchCellOutput('cell-1', 'user-1', runs[0].executionId, ROUTING)
+
+    await waitFor(() => expect(screen.queryByTestId('running-cell-1')).toBeNull())
+    expect(screen.getByTestId('cell-cell-1')).toHaveAttribute('data-running', 'false')
+  })
+
+  test('the execution id decides attribution, not the pending cell', async () => {
+    localStorage.setItem('aether_token', 'test-token')
+    const runs: ExecuteRun[] = []
+    server.use(executeHandlerAsyncWithRouting(runs))
+
+    renderNotebook()
+    const runButton = await screen.findByRole('button', { name: 'Run cell-1' })
+
+    fireEvent.click(runButton)
+    await waitFor(() => expect(runs).toHaveLength(1))
+    dispatchCellOutput('cell-1', 'user-1', runs[0].executionId, ROUTING)
+    expect(await screen.findByText('endpoint CH RW')).toBeInTheDocument()
+
+    // A second run of the same cell is still pending when a broadcast for a
+    // different execution arrives: the id decides, not the cell.
+    fireEvent.click(runButton)
+    await waitFor(() => expect(runs).toHaveLength(2))
+    expect(screen.getByTestId('running-cell-1')).toBeInTheDocument()
+
+    dispatchCellOutput('cell-1', 'bob@test.com', 'someone-elses-execution-id', ROUTING)
+
+    await waitFor(() => expect(screen.queryByText('endpoint CH RW')).toBeNull())
+
+    // That message did not belong to run B: B is still tracked, so its own
+    // completion applies its routing. A cell-level "is something pending here"
+    // check would have swallowed the foreign message instead.
+    dispatchCellOutput('cell-1', 'user-1', runs[1].executionId, ROUTING)
+    expect(await screen.findByText('endpoint CH RW')).toBeInTheDocument()
   })
 })
 

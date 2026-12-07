@@ -1618,10 +1618,16 @@ Replace the body of the `useNotebookWs` output callback with:
     })
     setCellRunAt((prev) => ({ ...prev, [cellId]: new Date() }))
     if (ownRun) {
-      // The runner's own result: keep (or set) the routing chip it belongs to.
-      if (meta.routing) {
-        setCellRouting((prev) => ({ ...prev, [cellId]: meta.routing as ExecuteRouting }))
-      }
+      // The runner's own result: apply the routing it carries, or drop a chip
+      // left by an earlier run when this one failed — an error completion
+      // reports no routing, and the synchronous and transport-error paths both
+      // clear it for the same reason.
+      setCellRouting((prev) => {
+        const next = { ...prev }
+        if (meta.routing) next[cellId] = meta.routing as ExecuteRouting
+        else delete next[cellId]
+        return next
+      })
     } else {
       const action = resolveAgentAwareFlash({ userEmail: meta.userEmail, followsUser: !!shouldScroll(meta.userEmail) })
       if (action === 'queue') {
@@ -1663,8 +1669,11 @@ with:
       pendingExecRef.current.start(executionId, cellId)
       // Register the completion awaiter before sending: a fast run can report
       // its result before the HTTP response resolves, and a waiter registered
-      // afterwards would never be woken.
-      const completed = pendingExecRef.current.wait(executionId)
+      // afterwards would never be woken. Only "run all" waits, so only it
+      // registers a waiter.
+      const completed = options?.waitForCompletion
+        ? pendingExecRef.current.wait(executionId)
+        : Promise.resolve()
       setRunningCells((s) => ({ ...s, [cellId]: Date.now() }))
       try {
         const result = await api.post<ExecuteResponse>(
@@ -1673,7 +1682,17 @@ with:
           { async: true, executionId },
         )
 
-        if ('outputs' in result) {
+        if ('status' in result) {
+          // Asynchronous run: the result arrives over the WebSocket, which also
+          // stops the cell. Anything else is an inline result.
+          if (options?.waitForCompletion) {
+            // Block "run all" until the socket reports the result, so cells keep
+            // executing one at a time. Liveness bound: a broadcast lost while
+            // the socket stays up is only released by a reconnect or a notebook
+            // switch — both of which clear() the registry, resolving this wait.
+            await completed
+          }
+        } else {
           // The server ignored the preference (an older build): finish inline.
           setLocalCells((prev) =>
             prev.map((c) => (c.id === cellId ? { ...c, outputs: result.outputs, metrics: result.metrics } : c)),
@@ -1691,10 +1710,6 @@ with:
             delete next[cellId]
             return next
           })
-        } else if (options?.waitForCompletion) {
-          // Asynchronous run: block "run all" until the socket reports the
-          // result, so cells keep executing one at a time.
-          await completed
         }
 
         emitTourEvent('cell.run')
@@ -1766,8 +1781,8 @@ In `runAll`, change the call:
 rg -n "pendingExecRef\.current" web/src/pages/NotebookPage.tsx
 ```
 
-Expected: no `.add(` and no `.delete(`; only `has`, `start`, `finish`,
-`wait` and `clear`.
+Expected: no `.add(` and no `.delete(`; only `has`, `isOwn`, `start`,
+`finish`, `wait` and `clear`.
 
 - [ ] **Step 7: Verify the frontend**
 
@@ -1798,11 +1813,42 @@ live. The server is the source of those ids; a client cannot tell its own
 duplicate broadcast from a collaborator's otherwise, and the previous behaviour
 only appeared to distinguish them because of a three-second timer.
 
+**The page tests pin the wiring this task exists for.** In
+`src/pages/NotebookPage.test.tsx`, `executeHandlerAsyncWithRouting(runs)`
+records each accepted run's cell and `X-Aether-Execution-Id`, and asserts the
+request carried `Prefer: respond-async`; the mocked `Cell` probe now surfaces the
+`running` prop the page already passes (a `data-running` attribute plus the real
+cell's "Running…" badge and "Cancel query" control). A new
+`describe('NotebookPage asynchronous execution')` block covers:
+
+- **"run all" waits for the socket instead of the response** — with two code
+  cells, the second `/execute` is still unsent while the first run is
+  unacknowledged, and only starts once the first run's `cell_output` arrives.
+  Deleting `{ waitForCompletion: true }` from `runAll` fails it.
+- **a 202 keeps the cell running until its broadcast arrives** — the response
+  only accepts the run, so the cell stays in the running state (and cancellable)
+  until the broadcast for its execution id clears it.
+- **the execution id decides attribution, not the pending cell** — a broadcast
+  with a foreign id clears the chip while a second run of the same cell is still
+  tracked (and its own completion then applies its routing). Replacing
+  `isOwn(meta.executionId, cellId)` with `has(cellId)` fails it.
+- **an own-run broadcast without routing clears the previous run's chip** — a
+  failed completion reports no routing, so it must not leave the chip from an
+  earlier successful run (the reason the own-run branch deletes as well as sets).
+
 - [ ] **Step 8: Commit**
+
+The change landed as three commits, each with the plan in the same change:
 
 ```bash
 git add web/src/pages/NotebookPage.tsx web/src/hooks/useNotebookWs.ts docs/plans/2026-12-04-async-cell-execution-plan.md
 git commit -m "feat(web): run cells asynchronously and follow the socket result"
+
+git add web/src/pages/NotebookPage.test.tsx docs/plans/2026-12-04-async-cell-execution-plan.md
+git commit -m "test(web): exercise the asynchronous execution contract in the notebook"
+
+git add web/src/pages/NotebookPage.tsx web/src/pages/NotebookPage.test.tsx docs/plans/2026-12-04-async-cell-execution-plan.md
+git commit -m "fix(web): clear stale routing on failed own runs and pin the async wiring"
 ```
 
 ---

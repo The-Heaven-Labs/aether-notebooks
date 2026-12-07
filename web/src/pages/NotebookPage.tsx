@@ -380,10 +380,16 @@ export function NotebookPage() {
     })
     setCellRunAt((prev) => ({ ...prev, [cellId]: new Date() }))
     if (ownRun) {
-      // The runner's own result: keep (or set) the routing chip it belongs to.
-      if (meta.routing) {
-        setCellRouting((prev) => ({ ...prev, [cellId]: meta.routing as ExecuteRouting }))
-      }
+      // The runner's own result: apply the routing it carries, or drop a chip
+      // left by an earlier run when this one failed — an error completion
+      // reports no routing, and the synchronous and transport-error paths both
+      // clear it for the same reason.
+      setCellRouting((prev) => {
+        const next = { ...prev }
+        if (meta.routing) next[cellId] = meta.routing as ExecuteRouting
+        else delete next[cellId]
+        return next
+      })
     } else {
       const action = resolveAgentAwareFlash({ userEmail: meta.userEmail, followsUser: !!shouldScroll(meta.userEmail) })
       if (action === 'queue') {
@@ -1116,8 +1122,11 @@ export function NotebookPage() {
       pendingExecRef.current.start(executionId, cellId)
       // Register the completion awaiter before sending: a fast run can report
       // its result before the HTTP response resolves, and a waiter registered
-      // afterwards would never be woken.
-      const completed = pendingExecRef.current.wait(executionId)
+      // afterwards would never be woken. Only "run all" waits, so only it
+      // registers a waiter.
+      const completed = options?.waitForCompletion
+        ? pendingExecRef.current.wait(executionId)
+        : Promise.resolve()
       setRunningCells((s) => ({ ...s, [cellId]: Date.now() }))
       try {
         const result = await api.post<ExecuteResponse>(
@@ -1126,7 +1135,17 @@ export function NotebookPage() {
           { async: true, executionId },
         )
 
-        if ('outputs' in result) {
+        if ('status' in result) {
+          // Asynchronous run: the result arrives over the WebSocket, which also
+          // stops the cell. Anything else is an inline result.
+          if (options?.waitForCompletion) {
+            // Block "run all" until the socket reports the result, so cells keep
+            // executing one at a time. Liveness bound: a broadcast lost while
+            // the socket stays up is only released by a reconnect or a notebook
+            // switch — both of which clear() the registry, resolving this wait.
+            await completed
+          }
+        } else {
           // The server ignored the preference (an older build): finish inline.
           setLocalCells((prev) =>
             prev.map((c) => (c.id === cellId ? { ...c, outputs: result.outputs, metrics: result.metrics } : c)),
@@ -1144,10 +1163,6 @@ export function NotebookPage() {
             delete next[cellId]
             return next
           })
-        } else if (options?.waitForCompletion) {
-          // Asynchronous run: block "run all" until the socket reports the
-          // result, so cells keep executing one at a time.
-          await completed
         }
 
         emitTourEvent('cell.run')
