@@ -7478,7 +7478,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Execute a cell's SQL query and return results. Warehouse-routed runs also return a routing object naming the warehouse, service, and ClickHouse identity that served the query. Selecting a service the caller cannot use fails with 403 service_access_denied listing the warehouse and the services they may use.",
+                "description": "Execute a cell's SQL query and return results. Warehouse-routed runs also return a routing object naming the warehouse, service, and ClickHouse identity that served the query. Selecting a service the caller cannot use fails with 403 service_access_denied listing the warehouse and the services they may use.\nSet `Prefer: respond-async` to return 202 immediately and receive the result over the notebook WebSocket. The optional `X-Aether-Execution-Id` header (a UUID) names the run so the caller can attribute the broadcast; it is generated when absent or malformed.",
                 "consumes": [
                     "application/json"
                 ],
@@ -7511,11 +7511,30 @@
                         "schema": {
                             "type": "object"
                         }
+                    },
+                    {
+                        "type": "string",
+                        "description": "respond-async",
+                        "name": "Prefer",
+                        "in": "header"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Client-generated execution id (UUID)",
+                        "name": "X-Aether-Execution-Id",
+                        "in": "header"
                     }
                 ],
                 "responses": {
                     "200": {
                         "description": "outputs, metrics, and routing (warehouse-routed runs only)",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "202": {
+                        "description": "status=running and execution_id (respond-async)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
@@ -7819,6 +7838,40 @@
                     },
                     "413": {
                         "description": "Request Entity Too Large",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/onboarding/starter-dashboard": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Idempotently creates the caller's sample dashboard (demo data, three widgets) and returns its id.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "onboarding"
+                ],
+                "summary": "Ensure the starter dashboard exists",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -11536,6 +11589,9 @@
                     "type": "string"
                 },
                 "description": {
+                    "type": "string"
+                },
+                "fallback_model_config_id": {
                     "type": "string"
                 },
                 "folder_id": {

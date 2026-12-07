@@ -26,7 +26,11 @@ type executeRequest struct {
 // @Param notebook_id path string true "Notebook ID"
 // @Param cell_id path string true "Cell ID"
 // @Param request body object false "Execution parameters; pinned is deprecated and ignored"
+// @Description Set `Prefer: respond-async` to return 202 immediately and receive the result over the notebook WebSocket. The optional `X-Aether-Execution-Id` header (a UUID) names the run so the caller can attribute the broadcast; it is generated when absent or malformed.
+// @Param Prefer header string false "respond-async"
+// @Param X-Aether-Execution-Id header string false "Client-generated execution id (UUID)"
 // @Success 200 {object} map[string]interface{} "outputs, metrics, and routing (warehouse-routed runs only)"
+// @Success 202 {object} map[string]interface{} "status=running and execution_id (respond-async)"
 // @Failure 400 {object} map[string]string
 // @Failure 403 {object} map[string]interface{} "service_access_denied with warehouse_id and services"
 // @Failure 404 {object} map[string]string

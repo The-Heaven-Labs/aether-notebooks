@@ -394,6 +394,8 @@ definitions:
         type: string
       description:
         type: string
+      fallback_model_config_id:
+        type: string
       folder_id:
         type: string
       id:
@@ -5847,11 +5849,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: Execute a cell's SQL query and return results. Warehouse-routed
-        runs also return a routing object naming the warehouse, service, and ClickHouse
-        identity that served the query. Selecting a service the caller cannot use
-        fails with 403 service_access_denied listing the warehouse and the services
-        they may use.
+      description: |-
+        Execute a cell's SQL query and return results. Warehouse-routed runs also return a routing object naming the warehouse, service, and ClickHouse identity that served the query. Selecting a service the caller cannot use fails with 403 service_access_denied listing the warehouse and the services they may use.
+        Set `Prefer: respond-async` to return 202 immediately and receive the result over the notebook WebSocket. The optional `X-Aether-Execution-Id` header (a UUID) names the run so the caller can attribute the broadcast; it is generated when absent or malformed.
       parameters:
       - description: Notebook ID
         in: path
@@ -5868,11 +5868,24 @@ paths:
         name: request
         schema:
           type: object
+      - description: respond-async
+        in: header
+        name: Prefer
+        type: string
+      - description: Client-generated execution id (UUID)
+        in: header
+        name: X-Aether-Execution-Id
+        type: string
       produces:
       - application/json
       responses:
         "200":
           description: outputs, metrics, and routing (warehouse-routed runs only)
+          schema:
+            additionalProperties: true
+            type: object
+        "202":
+          description: status=running and execution_id (respond-async)
           schema:
             additionalProperties: true
             type: object
@@ -6107,6 +6120,28 @@ paths:
       security:
       - BearerAuth: []
       summary: Update onboarding progress
+      tags:
+      - onboarding
+  /onboarding/starter-dashboard:
+    post:
+      description: Idempotently creates the caller's sample dashboard (demo data,
+        three widgets) and returns its id.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Ensure the starter dashboard exists
       tags:
       - onboarding
   /onboarding/starter-notebook:

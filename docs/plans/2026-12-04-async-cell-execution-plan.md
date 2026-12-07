@@ -1870,3 +1870,71 @@ In `internal/api/execute_handlers.go`, in the `handleExecuteCell` doc comment, a
 ```
 
 and add:
+
+```go
+// @Success 202 {object} map[string]interface{} "status=running and execution_id (respond-async)"
+```
+
+- [ ] **Step 2: Regenerate the spec**
+
+Run: `swag init -g cmd/aether-server/main.go -o internal/api/docs` (or
+`go run github.com/swaggo/swag/cmd/swag init -g cmd/aether-server/main.go -o internal/api/docs`
+when the CLI is not installed).
+
+Expected: `swagger.json` and `swagger.yaml` updated. Confirm the execute path now
+lists the two headers and both responses:
+
+```bash
+rg -n "respond-async|X-Aether-Execution-Id" internal/api/docs/swagger.json
+```
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add internal/api/execute_handlers.go internal/api/docs
+git commit -m "docs(api): document asynchronous cell execution"
+```
+
+---
+
+## Final verification
+
+- [ ] **Backend**
+
+```bash
+task vet
+task lint
+task test
+```
+
+Expected: PASS.
+
+- [ ] **Frontend**
+
+```bash
+task test:web
+cd web && npm run build
+```
+
+Expected: PASS.
+
+- [ ] **Contract review against the design**
+
+Confirm, by reading the diff:
+
+1. A request without `Prefer` returns `200` with `outputs`, `metrics` and, when routed, `routing`.
+2. A request with `Prefer: respond-async` returns `202` with `status` and `execution_id`, and no `outputs`.
+3. A malformed or absent `X-Aether-Execution-Id` is replaced by a generated UUID that appears in both the `202` and the broadcast.
+4. Validation, permission and connector errors are HTTP statuses on both paths.
+5. `cell_output` carries `execution_id`, `total_time_ms` and `metrics` (plus `routing` when routed) on success, and `execution_id` on failure.
+6. The running marker is refreshed while the run is alive and removed on every exit path.
+7. The cell stops showing as running only when the socket reports the result (asynchronous) or the response arrives (synchronous).
+
+- [ ] **Open the pull request**
+
+Title: `feat(api): asynchronous cell execution with socket-delivered results`
+
+The body states the failure it removes (a long query severed by an intermediate
+hop, reported to the user as an empty or misleading error), the opt-in contract,
+the correlation rule, and the tests that cover it — with no environment names,
+hostnames or deployment details.
