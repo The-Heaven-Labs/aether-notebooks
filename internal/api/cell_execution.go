@@ -97,6 +97,8 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 		"started_at": execStart, "user_email": run.UserEmail,
 	})
 	s.hub.SetRunning(run.CellID, run.NotebookID, execStart)
+	stopKeepalive := s.startRunningKeepalive(run.CellID)
+	defer stopKeepalive()
 
 	queryStart := time.Now()
 	result, execErr := run.Exec.Execute(execCtx, run.Source, run.Parameters, executor.OutputLimits{MaxBytes: run.MaxBytes, MaxRows: run.MaxRows})
@@ -189,4 +191,24 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 	})
 
 	return cellRunOutcome{Status: http.StatusOK, Outputs: cellOutputs, Metrics: metrics, Routing: routing}
+}
+
+// startRunningKeepalive refreshes a run's marker until the returned stop
+// function is called. The marker's TTL stays short (crash recovery), so a long
+// run must renew it.
+func (s *Server) startRunningKeepalive(cellID string) func() {
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(runningCellKeepalive)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				s.hub.KeepRunning(cellID)
+			}
+		}
+	}()
+	return func() { close(done) }
 }
