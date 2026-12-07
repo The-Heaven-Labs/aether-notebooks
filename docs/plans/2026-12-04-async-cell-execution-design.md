@@ -122,6 +122,8 @@ decided, so a cap-lookup failure is an HTTP error on both paths and an
 asynchronous caller is never told `202` for a run that cannot start.
 
 The handler then either writes the result (`200`) or returns `202` immediately.
+The asynchronous run is panic-isolated: the goroutine recovers and logs, so a
+single failing run cannot terminate the process.
 
 ### 2.4 Broadcast payload
 

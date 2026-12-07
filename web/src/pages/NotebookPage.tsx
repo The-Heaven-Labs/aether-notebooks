@@ -1139,10 +1139,13 @@ export function NotebookPage() {
           // Asynchronous run: the result arrives over the WebSocket, which also
           // stops the cell. Anything else is an inline result.
           if (options?.waitForCompletion) {
-            // Block "run all" until the socket reports the result, so cells keep
+            // Run all waits until the socket reports the result, so cells keep
             // executing one at a time. Liveness bound: a broadcast lost while
             // the socket stays up is only released by a reconnect or a notebook
             // switch — both of which clear() the registry, resolving this wait.
+            // The same lost message also leaves the cell showing Running…:
+            // nothing prunes runningCells on reconnect, so only cancelling or
+            // re-running the cell clears it.
             await completed
           }
         } else {
