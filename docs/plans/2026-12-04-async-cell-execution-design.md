@@ -165,6 +165,14 @@ asynchronous runs a reload after five minutes would silently lose the "running"
 state. The TTL stays short (a crashed process must not leave a phantom forever)
 and the run refreshes its own marker on a one-minute ticker until it finishes.
 
+The run stops that ticker and joins it before releasing the marker, rather than
+merely signalling it: a tick that has already read the marker would otherwise be
+free to write it back after the delete, re-creating `cell:running:<cell_id>` with
+a fresh TTL. That is not cosmetic — the connect-time load stores markers without
+an expiry of their own, so a replica starting inside the window would report a
+phantom "running" cell for the rest of its life. Joining keeps the release last:
+nothing the run does after `cleanup` can resurrect its marker.
+
 ### 2.6 Client flow
 
 ```

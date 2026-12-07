@@ -808,10 +808,13 @@ git commit -m "feat(api): broadcast execution metadata with cell results"
 - Modify: `internal/api/ws.go`
 - Modify: `internal/api/cell_execution.go`
 - Test: `internal/api/ws_test.go` (append)
+- Test: `internal/api/keepalive_internal_test.go` (new)
 
 - [ ] **Step 1: Write the failing test**
 
-Append to `internal/api/ws_test.go` (add `context`, `os`, `strconv`, `github.com/redis/go-redis/v9`, `github.com/stretchr/testify/require` to the imports):
+Append to `internal/api/ws_test.go` (add `context`, `os`, `strconv`,
+`github.com/redis/go-redis/v9`, `github.com/stretchr/testify/require` to the
+imports):
 
 ```go
 // The running marker has a short TTL so a crashed process cannot leave a cell
@@ -841,8 +844,87 @@ func TestHubKeepRunningRefreshesMarker(t *testing.T) {
 	ttl, err := rdb.TTL(ctx, "cell:running:"+cellID).Result()
 	require.NoError(t, err)
 	require.Greater(t, ttl, 4*time.Minute, "keepalive must restore the full running TTL")
+
+	// KeepRunning must never re-create a marker that has been released: the run
+	// stops its ticker before deleting, so this is the property that ordering
+	// protects.
+	srv.Hub().UnsetRunning(cellID)
+	srv.Hub().KeepRunning(cellID)
+
+	exists, err := rdb.Exists(ctx, "cell:running:"+cellID).Result()
+	require.NoError(t, err)
+	require.Zero(t, exists, "KeepRunning must not recreate a deleted marker")
 }
 ```
+
+The last assertion is the invariant the run relies on: a released marker stays
+released. It holds for `KeepRunning` itself; the ordering that makes it hold for
+a live run — stop the ticker before releasing — is pinned by the next test.
+
+```go
+package api
+
+import (
+	"context"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/require"
+)
+
+// TestStartRunningKeepaliveRefreshesThenJoins proves a live run renews its marker
+// and that stop returns only after the goroutine exited, so no tick can run
+// after the marker is released.
+func TestStartRunningKeepaliveRefreshesThenJoins(t *testing.T) {
+	previous := runningCellKeepalive
+	runningCellKeepalive = 10 * time.Millisecond
+	t.Cleanup(func() { runningCellKeepalive = previous })
+
+	redisURL := os.Getenv("AETHER_REDIS_URL")
+	if redisURL == "" {
+		redisURL = "redis://localhost:6379"
+	}
+	opts, err := redis.ParseURL(redisURL)
+	require.NoError(t, err)
+	rdb := redis.NewClient(opts)
+	t.Cleanup(func() { rdb.Close() })
+
+	ctx := context.Background()
+	cellID := "keepalive-tick-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	t.Cleanup(func() { rdb.Del(ctx, "cell:running:"+cellID) })
+
+	// A bare hub is enough: the keepalive touches only the in-memory entry and
+	// the Redis marker.
+	hub := &Hub{rdb: rdb}
+	srv := &Server{hub: hub}
+
+	hub.SetRunning(cellID, "nb", time.Now())
+	require.NoError(t, rdb.Expire(ctx, "cell:running:"+cellID, time.Second).Err())
+
+	stop := srv.startRunningKeepalive(cellID)
+	require.Eventually(t, func() bool {
+		ttl, err := rdb.TTL(ctx, "cell:running:"+cellID).Result()
+		return err == nil && ttl > 30*time.Second
+	}, 2*time.Second, 10*time.Millisecond, "a live run keeps refreshing its marker")
+
+	stop()
+
+	// stop joined the goroutine, so no tick can arrive afterwards.
+	require.NoError(t, rdb.Del(ctx, "cell:running:"+cellID).Err())
+	time.Sleep(50 * time.Millisecond)
+	exists, err := rdb.Exists(ctx, "cell:running:"+cellID).Result()
+	require.NoError(t, err)
+	require.Zero(t, exists, "no tick may run after stop returns")
+
+	stop() // idempotent
+}
+```
+
+It lives in `package api` because it shrinks `runningCellKeepalive` and builds a
+bare `Hub` (`NewHub` would start a listener goroutine).
 
 - [ ] **Step 2: Run the test and confirm it fails**
 
@@ -859,8 +941,9 @@ In `internal/api/ws.go`, above `type Hub struct`, add:
 // self-heals after a crash without hiding a long run from other clients.
 const runningCellTTL = 5 * time.Minute
 
-// runningCellKeepalive is how often a live run refreshes its marker.
-const runningCellKeepalive = time.Minute
+// runningCellKeepalive is how often a live run refreshes its marker. It is a var
+// rather than a const only so tests can shrink the interval.
+var runningCellKeepalive = time.Minute
 ```
 
 In `Hub.SetRunning`, replace the literal TTL:
@@ -880,7 +963,11 @@ func (h *Hub) KeepRunning(cellID string) {
 	if !ok || h.rdb == nil {
 		return
 	}
-	data, err := json.Marshal(value.(runningCellInfo))
+	info, ok := value.(runningCellInfo)
+	if !ok {
+		return
+	}
+	data, err := json.Marshal(info)
 	if err != nil {
 		return
 	}
@@ -895,22 +982,55 @@ Expected: PASS.
 
 - [ ] **Step 5: Wire the keepalive into the run**
 
-In `internal/api/cell_execution.go`, after `s.hub.SetRunning(run.CellID, run.NotebookID, execStart)` add:
+The stop must **join** the ticker goroutine, and `cleanup` must call it before
+releasing the marker. Signalling alone is not enough: a tick that passed its
+`Load` just before `close(done)` would still land its `SET` after
+`UnsetRunning`, re-creating `cell:running:<id>` with a fresh TTL. Nothing expires
+a marker loaded by `loadRunningCellsFromRedis`, so a replica starting in that
+window would adopt a phantom for the life of the process.
+
+In `internal/api/cell_execution.go` (add `sync` to the imports), forward-declare
+the stop before `cleanup`, call it first inside `cleanup`, and assign it after
+`SetRunning`:
 
 ```go
-	stopKeepalive := s.startRunningKeepalive(run.CellID)
-	defer stopKeepalive()
+	stopKeepalive := func() {}
+	cleaned := false
+	cleanup := func() {
+		if cleaned {
+			return
+		}
+		cleaned = true
+		// Stop the ticker before releasing the marker, or a late tick could
+		// re-create it after the delete.
+		stopKeepalive()
+		execCancel()
+		s.hub.DeleteCancelFunc(run.CellID)
+		s.hub.UnsetRunning(run.CellID)
+	}
+	defer cleanup()
 ```
 
-and append to the same file:
+```go
+	s.hub.SetRunning(run.CellID, run.NotebookID, execStart)
+	stopKeepalive = s.startRunningKeepalive(run.CellID)
+```
+
+The deferred `cleanup()` still covers panics before and after the assignment (the
+no-op stop is harmless), and `sync.Once` makes a second call safe.
+
+Append to the same file:
 
 ```go
-// startRunningKeepalive refreshes a run's marker until the returned stop
-// function is called. The marker's TTL stays short (crash recovery), so a long
-// run must renew it.
+// startRunningKeepalive refreshes a run's marker until the returned stop function
+// is called. It returns only after the ticker goroutine has exited, so a late
+// tick cannot re-create a marker that has just been released. The marker's TTL
+// stays short (crash recovery), so a long run must renew it.
 func (s *Server) startRunningKeepalive(cellID string) func() {
 	done := make(chan struct{})
+	exited := make(chan struct{})
 	go func() {
+		defer close(exited)
 		ticker := time.NewTicker(runningCellKeepalive)
 		defer ticker.Stop()
 		for {
@@ -922,19 +1042,26 @@ func (s *Server) startRunningKeepalive(cellID string) func() {
 			}
 		}
 	}()
-	return func() { close(done) }
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(done)
+			<-exited
+		})
+	}
 }
 ```
 
 - [ ] **Step 6: Run the API suite with the race detector**
 
-Run: `go test -race ./internal/api/ -run 'TestExecuteCell|TestHubKeepRunning' -count=1`
-Expected: PASS, no data race (the stop function is closed exactly once because it is deferred once).
+Run: `go test -race ./internal/api/ -run 'TestExecuteCell|TestHubKeepRunning|TestStartRunningKeepalive' -count=1`
+Expected: PASS, no data race (the stop is idempotent, so a second call cannot
+double-close or double-join).
 
 - [ ] **Step 7: Commit**
 
 ```bash
-git add internal/api/ws.go internal/api/cell_execution.go internal/api/ws_test.go
+git add internal/api/ws.go internal/api/cell_execution.go internal/api/ws_test.go internal/api/keepalive_internal_test.go
 git commit -m "feat(api): keep the running marker alive while a cell executes"
 ```
 
@@ -1492,67 +1619,3 @@ In `internal/api/execute_handlers.go`, in the `handleExecuteCell` doc comment, a
 ```
 
 and add:
-
-```go
-// @Success 202 {object} map[string]interface{} "status=running and execution_id (respond-async)"
-```
-
-- [ ] **Step 2: Regenerate the spec**
-
-Run: `swag init -g cmd/aether-server/main.go -o internal/api/docs`
-Expected: `swagger.json` and `swagger.yaml` updated. Confirm the execute path now lists the two headers and both responses:
-
-```bash
-rg -n "respond-async|X-Aether-Execution-Id" internal/api/docs/swagger.json
-```
-
-- [ ] **Step 3: Commit**
-
-```bash
-git add internal/api/execute_handlers.go internal/api/docs
-git commit -m "docs(api): document asynchronous cell execution"
-```
-
----
-
-## Final verification
-
-- [ ] **Backend**
-
-```bash
-task vet
-task lint
-task test
-```
-
-Expected: PASS.
-
-- [ ] **Frontend**
-
-```bash
-task test:web
-cd web && npm run build
-```
-
-Expected: PASS.
-
-- [ ] **Contract review against the design**
-
-Confirm, by reading the diff:
-
-1. A request without `Prefer` returns `200` with `outputs`, `metrics` and, when routed, `routing`.
-2. A request with `Prefer: respond-async` returns `202` with `status` and `execution_id`, and no `outputs`.
-3. A malformed or absent `X-Aether-Execution-Id` is replaced by a generated UUID that appears in both the `202` and the broadcast.
-4. Validation, permission and connector errors are HTTP statuses on both paths.
-5. `cell_output` carries `execution_id`, `total_time_ms` and `metrics` (plus `routing` when routed) on success, and `execution_id` on failure.
-6. The running marker is refreshed while the run is alive and removed on every exit path.
-7. The cell stops showing as running only when the socket reports the result (asynchronous) or the response arrives (synchronous).
-
-- [ ] **Open the pull request**
-
-Title: `feat(api): asynchronous cell execution with socket-delivered results`
-
-The body states the failure it removes (a long query severed by an intermediate
-hop, reported to the user as an empty or misleading error), the opt-in contract,
-the correlation rule, and the tests that cover it — with no environment names,
-hostnames or deployment details.
