@@ -1137,11 +1137,11 @@ git commit -m "feat(web): allow requests to opt into asynchronous execution"
 
 - [ ] **Step 1: Write the failing test**
 
-Create `web/src/utils/pendingExecutions.test.ts`:
+Create `web/src/utils/pendingExecutions.test.ts` (six tests):
 
 ```ts
 import { describe, it, expect } from 'vitest'
-import { PendingExecutions } from './pendingExecutions'
+import { PendingExecutions, newExecutionId } from './pendingExecutions'
 
 describe('PendingExecutions', () => {
   it('recognises its own execution id and ignores foreign ones', () => {
@@ -1175,6 +1175,20 @@ describe('PendingExecutions', () => {
     const done = pending.wait('exec-1')
     pending.finish('exec-1', 'cell-1')
     await expect(done).resolves.toBeUndefined()
+  })
+
+  it('clears state and releases every waiter', async () => {
+    const pending = new PendingExecutions()
+    pending.start('exec-1', 'cell-1')
+    const done = pending.wait('exec-1')
+    pending.clear()
+
+    await expect(done).resolves.toBeUndefined()
+    expect(pending.has('cell-1')).toBe(false)
+  })
+
+  it('generates a UUID v4-shaped id', () => {
+    expect(newExecutionId()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
   })
 })
 ```
@@ -1262,12 +1276,12 @@ export function newExecutionId(): string {
 - [ ] **Step 4: Run the test and confirm it passes**
 
 Run: `cd web && npx vitest run src/utils/pendingExecutions.test.ts`
-Expected: PASS.
+Expected: PASS (six tests).
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add web/src/utils/pendingExecutions.ts web/src/utils/pendingExecutions.test.ts
+git add web/src/utils/pendingExecutions.ts web/src/utils/pendingExecutions.test.ts docs/plans/2026-12-04-async-cell-execution-plan.md
 git commit -m "feat(web): add a pending-execution registry"
 ```
 
