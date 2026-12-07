@@ -682,6 +682,76 @@ func TestExecuteCellAsyncBroadcastsExecutionMetadata(t *testing.T) {
 		break
 	}
 }
+
+// A failed asynchronous run must be as legible as a failed synchronous one: the
+// broadcast carries the execution id and duration plus the error output, so the
+// caller's pending run resolves instead of hanging.
+func TestExecuteCellAsyncBroadcastsErrorEnvelope(t *testing.T) {
+	srv := setupTestServer(t)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	token := registerAndGetToken(t, srv, fmt.Sprintf("exec-async-err-%d@example.com", time.Now().UnixNano()), "Async Err Org")
+	connID := createConnector(t, srv, token)
+	nbID := createNotebook(t, srv, token, "Async Err NB")
+	cellID := createCell(t, srv, token, nbID, "sql", "SELECT * FROM definitely_missing_table_xyz", connID)
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/ws/notebooks/" + nbID
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, map[string][]string{"Authorization": {"Bearer " + token}})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	// Give the server's read loop time to register the connection in the room.
+	time.Sleep(100 * time.Millisecond)
+
+	execID := uuid.NewString()
+	req, err := http.NewRequest("POST", ts.URL+"/api/v1/notebooks/"+nbID+"/cells/"+cellID+"/execute", bytes.NewReader([]byte(`{"parameters":{}}`)))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-AETHER-Admin-Mode", "true")
+	req.Header.Set("Prefer", "respond-async")
+	req.Header.Set("X-Aether-Execution-Id", execID)
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusAccepted, resp.StatusCode)
+
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		require.NoError(t, conn.SetReadDeadline(deadline))
+		_, data, err := conn.ReadMessage()
+		require.NoError(t, err)
+
+		var msg map[string]any
+		require.NoError(t, json.Unmarshal(data, &msg))
+		if msg["type"] != "cell_output" || msg["cell_id"] != cellID {
+			continue
+		}
+
+		require.Equal(t, execID, msg["execution_id"])
+		require.Contains(t, msg, "total_time_ms")
+		require.NotContains(t, msg, "metrics")
+		require.NotContains(t, msg, "routing")
+
+		outputs, ok := msg["outputs"].([]any)
+		require.True(t, ok, "cell_output must carry outputs")
+		require.Len(t, outputs, 1)
+		first, ok := outputs[0].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, "error", first["type"])
+		break
+	}
+
+	// Drain the background run so it cannot outlive the test server.
+	require.Eventually(t, func() bool {
+		var outputs string
+		err := srv.DB().Pool.QueryRow(context.Background(),
+			`SELECT outputs::text FROM cells WHERE id = $1`, cellID).Scan(&outputs)
+		return err == nil && strings.Contains(outputs, `"error"`)
+	}, 10*time.Second, 100*time.Millisecond)
+}
 ```
 
 - [ ] **Step 2: Run the test and confirm it fails**
