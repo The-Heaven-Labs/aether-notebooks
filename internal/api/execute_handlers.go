@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -229,7 +230,21 @@ func (s *Server) handleExecuteCell(w http.ResponseWriter, r *http.Request) {
 	handedOff = true
 
 	if wantsAsyncResponse(r) {
-		go s.runCellExecution(run)
+		// A panic in the run must not take the process down: the synchronous path
+		// is protected by net/http's handler recovery, a bare goroutine is not.
+		go func() {
+			defer func() {
+				if p := recover(); p != nil {
+					// runCellExecution's deferred cleanup already released the
+					// cancel handle, the ticker and the running marker while the
+					// panic unwound; unsetting again here would race a re-run of
+					// the same cell and could delete its marker.
+					slog.Error("cell execution panicked",
+						"cell_id", run.CellID, "execution_id", run.ExecutionID, "panic", p)
+				}
+			}()
+			s.runCellExecution(run)
+		}()
 		w.Header().Set("Preference-Applied", preferAsync)
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"status":       "running",
