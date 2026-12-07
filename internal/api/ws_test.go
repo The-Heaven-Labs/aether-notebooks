@@ -115,4 +115,14 @@ func TestHubKeepRunningRefreshesMarker(t *testing.T) {
 	ttl, err := rdb.TTL(ctx, "cell:running:"+cellID).Result()
 	require.NoError(t, err)
 	require.Greater(t, ttl, 4*time.Minute, "keepalive must restore the full running TTL")
+
+	// KeepRunning must never re-create a marker that has been released: the run
+	// stops its ticker before deleting, so this is the property that ordering
+	// protects.
+	srv.Hub().UnsetRunning(cellID)
+	srv.Hub().KeepRunning(cellID)
+
+	exists, err := rdb.Exists(ctx, "cell:running:"+cellID).Result()
+	require.NoError(t, err)
+	require.Zero(t, exists, "KeepRunning must not recreate a deleted marker")
 }

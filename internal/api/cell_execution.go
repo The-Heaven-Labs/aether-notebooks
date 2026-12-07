@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/the-heaven-labs/aether/internal/audit"
@@ -67,12 +68,16 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 	// keep the deferred call as a safety net for panics. It is idempotent so the
 	// deferred call cannot delete the marker of a re-run of the same cell that
 	// started during the completion tail.
+	stopKeepalive := func() {}
 	cleaned := false
 	cleanup := func() {
 		if cleaned {
 			return
 		}
 		cleaned = true
+		// Stop the ticker before releasing the marker, or a late tick could
+		// re-create it after the delete.
+		stopKeepalive()
 		execCancel()
 		s.hub.DeleteCancelFunc(run.CellID)
 		s.hub.UnsetRunning(run.CellID)
@@ -97,8 +102,7 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 		"started_at": execStart, "user_email": run.UserEmail,
 	})
 	s.hub.SetRunning(run.CellID, run.NotebookID, execStart)
-	stopKeepalive := s.startRunningKeepalive(run.CellID)
-	defer stopKeepalive()
+	stopKeepalive = s.startRunningKeepalive(run.CellID)
 
 	queryStart := time.Now()
 	result, execErr := run.Exec.Execute(execCtx, run.Source, run.Parameters, executor.OutputLimits{MaxBytes: run.MaxBytes, MaxRows: run.MaxRows})
@@ -193,12 +197,15 @@ func (s *Server) runCellExecution(run cellExecution) cellRunOutcome {
 	return cellRunOutcome{Status: http.StatusOK, Outputs: cellOutputs, Metrics: metrics, Routing: routing}
 }
 
-// startRunningKeepalive refreshes a run's marker until the returned stop
-// function is called. The marker's TTL stays short (crash recovery), so a long
-// run must renew it.
+// startRunningKeepalive refreshes a run's marker until the returned stop function
+// is called. It returns only after the ticker goroutine has exited, so a late
+// tick cannot re-create a marker that has just been released. The marker's TTL
+// stays short (crash recovery), so a long run must renew it.
 func (s *Server) startRunningKeepalive(cellID string) func() {
 	done := make(chan struct{})
+	exited := make(chan struct{})
 	go func() {
+		defer close(exited)
 		ticker := time.NewTicker(runningCellKeepalive)
 		defer ticker.Stop()
 		for {
@@ -210,5 +217,11 @@ func (s *Server) startRunningKeepalive(cellID string) func() {
 			}
 		}
 	}()
-	return func() { close(done) }
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(done)
+			<-exited
+		})
+	}
 }

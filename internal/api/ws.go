@@ -49,8 +49,9 @@ type runningCellInfo struct {
 // self-heals after a crash without hiding a long run from other clients.
 const runningCellTTL = 5 * time.Minute
 
-// runningCellKeepalive is how often a live run refreshes its marker.
-const runningCellKeepalive = time.Minute
+// runningCellKeepalive is how often a live run refreshes its marker. It is a var
+// rather than a const only so tests can shrink the interval.
+var runningCellKeepalive = time.Minute
 
 type Hub struct {
 	mu           sync.RWMutex
@@ -161,7 +162,11 @@ func (h *Hub) KeepRunning(cellID string) {
 	if !ok || h.rdb == nil {
 		return
 	}
-	data, err := json.Marshal(value.(runningCellInfo))
+	info, ok := value.(runningCellInfo)
+	if !ok {
+		return
+	}
+	data, err := json.Marshal(info)
 	if err != nil {
 		return
 	}
