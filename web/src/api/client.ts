@@ -31,11 +31,20 @@ export class ApiError extends Error {
   }
 }
 
+export interface RequestOptions {
+  binary?: boolean
+  signal?: AbortSignal
+  /** Ask the server to return 202 immediately and deliver the result over the WebSocket. */
+  async?: boolean
+  /** Client-generated execution id, echoed in the 202 and in `cell_output` events. */
+  executionId?: string
+}
+
 async function request<T>(
   method: string,
   path: string,
   body?: unknown,
-  options?: { binary?: boolean; signal?: AbortSignal },
+  options?: RequestOptions,
 ): Promise<T> {
   const headers: Record<string, string> = {}
 
@@ -50,6 +59,13 @@ async function request<T>(
 
   if (localStorage.getItem('aether_admin_mode') === 'true') {
     headers['X-AETHER-Admin-Mode'] = 'true'
+  }
+
+  if (options?.async) {
+    headers['Prefer'] = 'respond-async'
+  }
+  if (options?.executionId) {
+    headers['X-Aether-Execution-Id'] = options.executionId
   }
 
   const res = await fetch(BASE_URL + path, {
@@ -77,7 +93,7 @@ async function request<T>(
 
 export const api = {
   get: <T>(path: string, options?: { signal?: AbortSignal }) => request<T>('GET', path, undefined, options),
-  post: <T>(path: string, body?: unknown, options?: { signal?: AbortSignal }) => request<T>('POST', path, body, options),
+  post: <T>(path: string, body?: unknown, options?: RequestOptions) => request<T>('POST', path, body, options),
   put: <T>(path: string, body?: unknown, options?: { signal?: AbortSignal }) => request<T>('PUT', path, body, options),
   patch: <T>(path: string, body?: unknown, options?: { signal?: AbortSignal }) => request<T>('PATCH', path, body, options),
   delete: <T>(path: string, options?: { signal?: AbortSignal }) => request<T>('DELETE', path, undefined, options),
