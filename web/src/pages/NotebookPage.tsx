@@ -36,7 +36,7 @@ const ShareModal = lazy(() => import('../components/ShareModal').then(m => ({ de
 const SessionViewer = lazy(() => import('../components/SessionViewer').then(m => ({ default: m.SessionViewer })))
 import { ErrorBanner } from '../components/ErrorBanner'
 import { CollaboratorAvatars } from '../components/CollaboratorAvatars'
-import { useNotebookWs, shouldFlashExecutingCell } from '../hooks/useNotebookWs'
+import { useNotebookWs, shouldFlashExecutingCell, type CellOutputMeta } from '../hooks/useNotebookWs'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { NotebookChats } from '../components/NotebookChats'
 import type { AgentSessionListItem } from '../types/agent'
@@ -335,7 +335,8 @@ export function NotebookPage() {
     return following && userEmail === following.email
   }, [following])
 
-  useNotebookWs(id, useCallback((cellId: string, outputs: Array<{ type: string; data: unknown }>, userEmail?: string, totalTimeMs?: number) => {
+  useNotebookWs(id, useCallback((cellId: string, outputs: Array<{ type: string; data: unknown }>, meta: CellOutputMeta) => {
+    const { userEmail, totalTimeMs } = meta
     noteAgentActivity(userEmail)
     setLocalCells((prev) => {
       const metrics = totalTimeMs ? { connect_time_ms: 0, query_time_ms: 0, render_time_ms: 0, total_time_ms: totalTimeMs } : undefined

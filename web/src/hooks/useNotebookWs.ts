@@ -10,9 +10,24 @@ export function shouldFlashExecutingCell(userEmail: string | undefined, pendingE
   return userEmail === 'agent@aether' && !pendingExec.has(cellId)
 }
 
+export interface CellOutputMetrics {
+  connect_time_ms: number
+  query_time_ms: number
+  render_time_ms: number
+  total_time_ms: number
+}
+
+export interface CellOutputMeta {
+  userEmail?: string
+  totalTimeMs?: number
+  executionId?: string
+  metrics?: CellOutputMetrics
+  routing?: unknown
+}
+
 export function useNotebookWs(
   notebookId: string | undefined,
-  onCellOutput?: (cellId: string, outputs: Array<{ type: string; data: unknown }>, userEmail?: string, totalTimeMs?: number) => void,
+  onCellOutput?: (cellId: string, outputs: Array<{ type: string; data: unknown }>, meta: CellOutputMeta) => void,
   onCellMetadataChanged?: (cellId: string, metadata: Record<string, unknown>, userEmail?: string) => void,
   onCellUpdated?: (cellId: string, updates: Record<string, unknown>, userEmail?: string) => void,
   onCellCreated?: (cell: import('../types').Cell, userEmail?: string) => void,
@@ -69,7 +84,13 @@ export function useNotebookWs(
       try {
         const msg = JSON.parse(event.data)
         if (msg.type === 'cell_output' && onCellOutputRef.current) {
-          onCellOutputRef.current(msg.cell_id, msg.outputs, msg.user_email, msg.total_time_ms)
+          onCellOutputRef.current(msg.cell_id, msg.outputs, {
+            userEmail: msg.user_email,
+            totalTimeMs: msg.total_time_ms,
+            executionId: msg.execution_id,
+            metrics: msg.metrics,
+            routing: msg.routing,
+          })
         } else if (msg.type === 'cell_metadata_changed' && onCellMetadataChangedRef.current) {
           onCellMetadataChangedRef.current(msg.cell_id, msg.metadata, msg.user_email)
         } else if (msg.type === 'cell_updated' && onCellUpdatedRef.current) {

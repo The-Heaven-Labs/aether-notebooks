@@ -1372,14 +1372,23 @@ git commit -m "feat(web): add a pending-execution registry"
 **Files:**
 - Modify: `web/src/hooks/useNotebookWs.ts`
 - Test: `web/src/hooks/useNotebookWs.test.ts` (append)
+- Also (minimal caller adaptation): `web/src/pages/NotebookPage.tsx` — it is the hook's only caller, so the signature change must be absorbed here to keep the tree compiling. Task 8 does the real wiring.
 
 - [ ] **Step 1: Write the failing test**
 
-Append to `web/src/hooks/useNotebookWs.test.ts`:
+First extend the hook import so the helper below can name the callback type:
+
+```ts
+import { useNotebookWs, shouldFlashExecutingCell, type CellOutputMeta } from './useNotebookWs'
+```
+
+Then append to `web/src/hooks/useNotebookWs.test.ts`:
 
 ```ts
 describe('useNotebookWs cell_output', () => {
-  async function renderOutputHook(spy: ReturnType<typeof vi.fn>) {
+  // Typed rather than `ReturnType<typeof vi.fn>`: a bare mock is not assignable
+  // to the hook's callback signature, so `tsc -b` would reject it.
+  async function renderOutputHook(spy: (cellId: string, outputs: Array<{ type: string; data: unknown }>, meta: CellOutputMeta) => void) {
     const hook = renderHook(() => useNotebookWs('nb-1', spy))
     await act(async () => {
       await new Promise((r) => setTimeout(r, 10))
@@ -1437,7 +1446,7 @@ describe('useNotebookWs cell_output', () => {
 - [ ] **Step 2: Run the test and confirm it fails**
 
 Run: `cd web && npx vitest run src/hooks/useNotebookWs.test.ts`
-Expected: FAIL — the callback receives four positional arguments, not `(cellId, outputs, meta)`.
+Expected: FAIL — the callback receives four positional arguments, not `(cellId, outputs, meta)`. Both new tests report the received call as `[ 'c1', [...], 'human@example.com', 1200 ]` / `[ 'c2', [], undefined, undefined ]`.
 
 - [ ] **Step 3: Change the callback shape**
 
@@ -1483,12 +1492,40 @@ Change the dispatch branch:
 - [ ] **Step 4: Run the test and confirm it passes**
 
 Run: `cd web && npx vitest run src/hooks/useNotebookWs.test.ts`
-Expected: PASS.
+Expected: PASS (fourteen tests).
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 5: Keep the tree compiling (minimal caller adaptation)**
+
+In `web/src/pages/NotebookPage.tsx`, the `useNotebookWs` callback currently starts:
+
+```ts
+  useNotebookWs(id, useCallback((cellId: string, outputs: Array<{ type: string; data: unknown }>, userEmail?: string, totalTimeMs?: number) => {
+```
+
+Change the third/fourth parameters to a single `meta: CellOutputMeta` and destructure at the top of the body:
+
+```ts
+  useNotebookWs(id, useCallback((cellId: string, outputs: Array<{ type: string; data: unknown }>, meta: CellOutputMeta) => {
+    const { userEmail, totalTimeMs } = meta
+```
+
+Import the type (keeping the existing value imports):
+
+```ts
+import { useNotebookWs, shouldFlashExecutingCell, type CellOutputMeta } from '../hooks/useNotebookWs'
+```
+
+Change nothing else in that callback — Task 8 rewires the rest.
+
+- [ ] **Step 6: Run the tests and the build**
+
+Run: `cd web && npx vitest run src/hooks/useNotebookWs.test.ts` → PASS.
+Run: `cd web && npm run build` → PASS (this proves the caller adaptation type-checks).
+
+- [ ] **Step 7: Commit**
 
 ```bash
-git add web/src/hooks/useNotebookWs.ts web/src/hooks/useNotebookWs.test.ts
+git add web/src/hooks/useNotebookWs.ts web/src/hooks/useNotebookWs.test.ts web/src/pages/NotebookPage.tsx docs/plans/2026-12-04-async-cell-execution-plan.md
 git commit -m "feat(web): forward execution metadata from cell results"
 ```
 
