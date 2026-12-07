@@ -129,7 +129,8 @@ The handler then either writes the result (`200`) or returns `202` immediately.
 apply the same result the synchronous response used to carry. `metrics` and
 `routing` are the exact values the response returns; `execution_id` and the
 top-level `total_time_ms` are broadcast-only, because a response belongs to the
-request that issued it and needs no correlation id.
+request that issued it and needs no correlation id. `routing` appears only when the
+run was warehouse-routed, matching the HTTP response.
 
 ```json
 {
