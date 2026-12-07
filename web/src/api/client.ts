@@ -36,7 +36,7 @@ export interface RequestOptions {
   signal?: AbortSignal
   /** Ask the server to return 202 immediately and deliver the result over the WebSocket. */
   async?: boolean
-  /** Client-generated execution id, echoed in the 202 and in `cell_output` events. */
+  /** Client-generated execution id (UUID; the server generates one when absent or malformed), echoed in the 202 and in `cell_output` events. */
   executionId?: string
 }
 
