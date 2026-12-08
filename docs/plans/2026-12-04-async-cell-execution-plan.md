@@ -1880,9 +1880,9 @@ and add:
 
 - [ ] **Step 2: Regenerate the spec**
 
-Run: `swag init -g cmd/aether-server/main.go -o internal/api/docs` (or
-`go run github.com/swaggo/swag/cmd/swag init -g cmd/aether-server/main.go -o internal/api/docs`
-when the CLI is not installed).
+Run: `task docs:swagger`. The generator is pinned through the build-tagged
+`tools.go` (which imports `github.com/swaggo/swag/cmd/swag`), so `go run`
+resolves it from the module graph and no global `swag` install is needed.
 
 Expected: `swagger.json` and `swagger.yaml` updated. Confirm the execute path now
 lists the two headers and both responses:

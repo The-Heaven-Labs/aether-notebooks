@@ -247,6 +247,13 @@ tasks:
       - task: tidy
       - task: test
 
+  # ── Documentation ────────────────────────────────────────────────────────────
+
+  docs:swagger:
+    desc: Regenerate the OpenAPI spec from handler annotations
+    cmds:
+      - go run github.com/swaggo/swag/cmd/swag init -g cmd/aether-server/main.go -o internal/api/docs
+
   # ── Database ─────────────────────────────────────────────────────────────────
 
   db:migrate:
