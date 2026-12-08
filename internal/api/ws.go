@@ -44,6 +44,15 @@ type runningCellInfo struct {
 	StartedAt  time.Time `json:"started_at"`
 }
 
+// runningCellTTL bounds how long a running marker outlives its writer. It is
+// refreshed while a run is alive (see Hub.KeepRunning), so a short TTL still
+// self-heals after a crash without hiding a long run from other clients.
+const runningCellTTL = 5 * time.Minute
+
+// runningCellKeepalive is how often a live run refreshes its marker. It is a var
+// rather than a const only so tests can shrink the interval.
+var runningCellKeepalive = time.Minute
+
 type Hub struct {
 	mu           sync.RWMutex
 	rooms        map[string]map[*wsConn]bool
@@ -134,7 +143,7 @@ func (h *Hub) SetRunning(cellID, notebookID string, startedAt time.Time) {
 	h.runningCells.Store(cellID, info)
 	if h.rdb != nil {
 		data, _ := json.Marshal(info)
-		h.rdb.Set(context.Background(), "cell:running:"+cellID, data, 5*time.Minute)
+		h.rdb.Set(context.Background(), "cell:running:"+cellID, data, runningCellTTL)
 	}
 }
 
@@ -143,6 +152,25 @@ func (h *Hub) UnsetRunning(cellID string) {
 	if h.rdb != nil {
 		h.rdb.Del(context.Background(), "cell:running:"+cellID)
 	}
+}
+
+// KeepRunning refreshes the running marker of a cell that is still executing.
+// Without it, a run longer than runningCellTTL would disappear from the marker
+// set used by the connect-time sync and by other replicas.
+func (h *Hub) KeepRunning(cellID string) {
+	value, ok := h.runningCells.Load(cellID)
+	if !ok || h.rdb == nil {
+		return
+	}
+	info, ok := value.(runningCellInfo)
+	if !ok {
+		return
+	}
+	data, err := json.Marshal(info)
+	if err != nil {
+		return
+	}
+	h.rdb.Set(context.Background(), "cell:running:"+cellID, data, runningCellTTL)
 }
 
 func (h *Hub) RunningCellsForNotebook(notebookID string) []map[string]any {

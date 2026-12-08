@@ -81,6 +81,49 @@ func TestClickHouseObjectArrayExecute(t *testing.T) {
 	}
 }
 
+// Scalar tuples follow the same rule as tuple arrays: named elements become
+// objects, unnamed elements become positional arrays. Before this, an unnamed
+// tuple column failed at scan time with "cannot use maps for unnamed tuples,
+// use slice", which made SELECT * unusable on tables that carry one.
+func TestClickHouseScalarTupleExecute(t *testing.T) {
+	e := testObjectArrayExecutor(t)
+
+	cases := []struct {
+		name  string
+		query string
+		want  string
+	}{
+		{
+			"unnamed tuple scans as a positional array",
+			"SELECT tuple(1, 2)",
+			`[1,2]`,
+		},
+		{
+			"named tuple scans as an object",
+			"SELECT CAST(tuple(1, 'x') AS Tuple(a Int64, b String))",
+			`{"a":1,"b":"x"}`,
+		},
+		{
+			"unnamed tuple inside a table expression",
+			"SELECT * FROM (SELECT tuple(1, 2) AS t) LIMIT 1",
+			`[1,2]`,
+		},
+		{
+			// ADDED: guards the named/unnamed detection against parameterised
+			// element types, which is how named tuples are shaped in practice.
+			"named tuple with a parameterised element scans as an object",
+			"SELECT CAST(tuple(1, [2, 3]) AS Tuple(a UInt64, b Array(UInt64)))",
+			`{"a":1,"b":[2,3]}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, executeFirstCellJSON(t, e, tc.query))
+		})
+	}
+}
+
 // TestClickHouseObjectArrayDriverBehavior pins the clickhouse-go v2.47
 // behavior the allocator relies on: an object array panics when scanned into
 // *[]any (the production bug) and scans correctly into the typed destinations

@@ -1,14 +1,19 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/require"
 )
 
 func TestWebSocketBroadcast(t *testing.T) {
@@ -81,4 +86,43 @@ func TestWebSocketLeaveRoom(t *testing.T) {
 
 	// Broadcast after client left — should not panic
 	srv.Hub().Broadcast(nbID, map[string]string{"type": "ping"})
+}
+
+// The running marker has a short TTL so a crashed process cannot leave a cell
+// marked as running forever. A run that outlives that TTL must refresh it, or a
+// reload after a few minutes would show an idle cell while the query continues.
+func TestHubKeepRunningRefreshesMarker(t *testing.T) {
+	srv := setupTestServer(t)
+
+	redisURL := os.Getenv("AETHER_REDIS_URL")
+	if redisURL == "" {
+		redisURL = "redis://localhost:6379"
+	}
+	opts, err := redis.ParseURL(redisURL)
+	require.NoError(t, err)
+	rdb := redis.NewClient(opts)
+	t.Cleanup(func() { rdb.Close() })
+
+	ctx := context.Background()
+	cellID := "keepalive-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	t.Cleanup(func() { rdb.Del(ctx, "cell:running:"+cellID) })
+
+	srv.Hub().SetRunning(cellID, "nb-keepalive", time.Now())
+	require.NoError(t, rdb.Expire(ctx, "cell:running:"+cellID, time.Second).Err())
+
+	srv.Hub().KeepRunning(cellID)
+
+	ttl, err := rdb.TTL(ctx, "cell:running:"+cellID).Result()
+	require.NoError(t, err)
+	require.Greater(t, ttl, 4*time.Minute, "keepalive must restore the full running TTL")
+
+	// KeepRunning must never re-create a marker that has been released: the run
+	// stops its ticker before deleting, so this is the property that ordering
+	// protects.
+	srv.Hub().UnsetRunning(cellID)
+	srv.Hub().KeepRunning(cellID)
+
+	exists, err := rdb.Exists(ctx, "cell:running:"+cellID).Result()
+	require.NoError(t, err)
+	require.Zero(t, exists, "KeepRunning must not recreate a deleted marker")
 }

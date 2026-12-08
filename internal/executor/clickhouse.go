@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -33,6 +35,24 @@ const clickHouseAccessDeniedCode int32 = 497
 // It is a var rather than a const only so tests can shrink the budget.
 var clickHouseConnectTimeout = 2 * time.Minute
 
+// clickHouseQueryReadTimeout is the budget the client gives the driver to read a
+// query's result set. clickhouse-go arms Options.ReadTimeout once at the top of
+// each result-read phase ("first block" and the packet loop), so it is an
+// absolute wall-clock deadline for reading results — not a per-read silence
+// detector. Its five-minute default therefore silently caps connectors whose
+// timeout_seconds is 0 ("unlimited"): any query whose result phase takes longer
+// is abandoned client-side with "...: i/o timeout", streaming or not, while the
+// server keeps producing it.
+//
+// It is a ceiling, not a query budget. A connector timeout becomes a context
+// deadline, and the driver lets a context deadline override this value, so
+// configured timeouts are unaffected and stay shorter. The value matches the
+// HTTP long-running response deadline (internal/api/long_running_response.go)
+// so the transport and the socket agree on the longest a single run may take.
+//
+// It is a var rather than a const only so tests can shrink the budget.
+var clickHouseQueryReadTimeout = 30 * time.Minute
+
 // IsClickHouseAccessDenied reports whether err is a ClickHouse access-denied
 // failure, e.g. a per-user identity selecting from a table it was not granted.
 // It is ClickHouse-specific: other drivers' permission errors are not matched.
@@ -48,6 +68,56 @@ func IsClickHouseAccessDenied(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "access_denied") || strings.Contains(msg, "not enough privileges")
+}
+
+// IsClickHouseReadTimeout reports whether err is the driver's result-read
+// deadline firing: the client spent its budget for reading a result set and
+// abandoned one the server may still be producing. The deadline is armed once
+// per read phase, so it can fire while rows are still streaming — it does not
+// mean the wire went quiet. It is not a query timeout: a connector timeout (or
+// any caller context deadline) surfaces as context.DeadlineExceeded instead.
+//
+// It is only meaningful for errors returned by Execute, and only once
+// connect-phase failures are excluded: a pooled connection dials and handshakes
+// inside its first Execute, and those failures carry the same "i/o timeout"
+// text even though no query was ever sent.
+func IsClickHouseReadTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
+	// context.DeadlineExceeded implements net.Error with Timeout() == true, so
+	// the structural checks below would classify a query deadline as a socket
+	// deadline. The two need different user-facing text, so exclude it first.
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	// A pooled connection dials and handshakes inside the first Execute, so a
+	// connect failure reaches this predicate with the same timeout text. It is
+	// not an abandoned result set.
+	if isClickHouseConnectError(err) {
+		return false
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "i/o timeout")
+}
+
+// isClickHouseConnectError reports whether err came from establishing a
+// connection rather than reading a result: dial failures, refused connections,
+// and the native handshake, which the driver prefixes with "handshake: ".
+func isClickHouseConnectError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "handshake:") ||
+		strings.Contains(msg, "dial tcp") ||
+		strings.Contains(msg, "connection refused")
 }
 
 type ClickHouseExecutor struct {
@@ -81,6 +151,7 @@ func chOptions(cfg models.ConnectorConfig) *clickhouse.Options {
 		},
 		Protocol:    clickhouse.Native,
 		DialTimeout: clickHouseConnectTimeout,
+		ReadTimeout: clickHouseQueryReadTimeout,
 	}
 	if cfg.Database != "" {
 		opts.Auth.Database = cfg.Database
@@ -172,6 +243,17 @@ func chTupleIsNamed(t string) bool {
 		}
 	}
 	return named || (elementSpaced && elementHasText)
+}
+
+// chTupleInnerIsNamed reports whether a tuple's element list — the text inside
+// the tuple's parentheses — declares element names. chTupleIsNamed takes a full
+// Tuple(...)/Nested(...) type, so the element list must be wrapped back into one:
+// passing it directly would be misread at the first parameterised element type
+// (for example Decimal(10, 2)). Do not use it where the argument is already a
+// full Tuple(...)/Nested(...) type (the array path calls chTupleIsNamed
+// directly), or it would be wrapped twice.
+func chTupleInnerIsNamed(inner string) bool {
+	return chTupleIsNamed("Tuple(" + inner + ")")
 }
 
 // chArrayObjectDest returns a scan destination for an Array whose element is an
@@ -277,7 +359,16 @@ func chAllocDest(typeName string) interface{} {
 			var v *map[string]any
 			return &v
 		case "Tuple":
-			var v *map[string]any
+			// Element names are optional in ClickHouse: a named tuple is
+			// serialised as an object and an unnamed one positionally, and
+			// clickhouse-go refuses a map destination for the latter.
+			// ClickHouse forbids Nullable(Tuple(...)) in DDL, so this branch
+			// exists for parity with the other compound cases.
+			if chTupleInnerIsNamed(inner) {
+				var v *map[string]any
+				return &v
+			}
+			var v *[]any
 			return &v
 		case "JSON", "Object", "Variant":
 			var v *any
@@ -331,7 +422,10 @@ func chAllocDest(typeName string) interface{} {
 	case "Map":
 		return new(map[string]any)
 	case "Tuple":
-		return new(map[string]any)
+		if chTupleInnerIsNamed(inner) {
+			return new(map[string]any)
+		}
+		return new([]any)
 	case "JSON", "Object", "Variant":
 		return new(any)
 	case "Nested":

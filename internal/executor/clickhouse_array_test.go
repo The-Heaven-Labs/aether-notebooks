@@ -52,6 +52,12 @@ func TestChAllocDest(t *testing.T) {
 		{"json", "JSON", new(any)},
 		{"map", "Map(String, String)", new(map[string]any)},
 		{"tuple", "Tuple(a Int64)", new(map[string]any)},
+		{"named tuple stays a map", "Tuple(a UInt64, b String)", new(map[string]any)},
+		{"named tuple with type params stays a map", "Tuple(count UInt64, p50 Decimal(18, 4))", new(map[string]any)},
+		{"named tuple with array element stays a map", "Tuple(a Array(UInt8))", new(map[string]any)},
+		{"named tuple with a nullable element stays a map", "Tuple(a Nullable(UInt64))", new(map[string]any)},
+		{"unnamed tuple is positional", "Tuple(UInt64, UInt64, UUID)", new([]any)},
+		{"nullable unnamed tuple is positional", "Nullable(Tuple(UInt64, UInt64, UUID))", ptrTo(new([]any))},
 		{"unknown falls back to string", "AggregateFunction(sum, UInt64)", new(string)},
 
 		// Arrays whose elements are not objects keep the generic []any
@@ -90,6 +96,18 @@ func TestChExtractValueNestedObjectArrays(t *testing.T) {
 
 	var nilNamed *[]map[string]any
 	require.Nil(t, chExtractValue(&nilNamed))
+}
+
+// TestChExtractUnnamedTuple proves a positional tuple survives extraction: the
+// driver serialises an unnamed tuple as an array, so the destination must hold
+// one and the JSON value must be that array.
+func TestChExtractUnnamedTuple(t *testing.T) {
+	dest := chAllocDest("Tuple(UInt64, UInt64)")
+	positional, ok := dest.(*[]any)
+	require.True(t, ok, "unnamed tuple must scan into *[]any, got %T", dest)
+	*positional = []any{uint64(1), uint64(2)}
+
+	require.Equal(t, []any{uint64(1), uint64(2)}, chExtractValue(dest))
 }
 
 // fakeColumnType is a driver.ColumnType for tests that need column metadata

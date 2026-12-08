@@ -3,14 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/the-heaven-labs/aether/internal/audit"
 	"github.com/the-heaven-labs/aether/internal/executor"
 	"github.com/the-heaven-labs/aether/internal/models"
 )
@@ -30,7 +27,11 @@ type executeRequest struct {
 // @Param notebook_id path string true "Notebook ID"
 // @Param cell_id path string true "Cell ID"
 // @Param request body object false "Execution parameters; pinned is deprecated and ignored"
+// @Description Set `Prefer: respond-async` to return 202 immediately and receive the result over the notebook WebSocket. The optional `X-Aether-Execution-Id` header (a UUID) names the run so the caller can attribute the broadcast; it is generated when absent or malformed.
+// @Param Prefer header string false "respond-async"
+// @Param X-Aether-Execution-Id header string false "Client-generated execution id (UUID)"
 // @Success 200 {object} map[string]interface{} "outputs, metrics, and routing (warehouse-routed runs only)"
+// @Success 202 {object} map[string]interface{} "status=running and execution_id (respond-async)"
 // @Failure 400 {object} map[string]string
 // @Failure 403 {object} map[string]interface{} "service_access_denied with warehouse_id and services"
 // @Failure 404 {object} map[string]string
@@ -120,7 +121,15 @@ func (s *Server) handleExecuteCell(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	exec := opened.Exec
-	defer exec.Close()
+	// runCellExecution owns the executor and closes it on every path. Until the
+	// hand-off below this handler still does, so any early return in between must
+	// not leak the pooled lease.
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			_ = exec.Close()
+		}
+	}()
 	connectTime := time.Since(connectStart).Milliseconds()
 
 	auditConnID := opened.DialedConnectorID
@@ -185,146 +194,79 @@ func (s *Server) handleExecuteCell(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	bgCtx := context.Background()
-
-	// Per-execution ID: tags the ClickHouse query via log_comment and lands in
-	// the cell.execute audit metadata so the two can be correlated.
-	executionID := uuid.New().String()
-
-	// Create cancelable context for query execution
-	execCtx, execCancel := context.WithCancel(bgCtx)
-	s.hub.SetCancelFunc(cellID, execCancel)
-
-	// Tag the context with the user email for ClickHouse query tracing
-	execCtx = context.WithValue(execCtx, executor.CtxUserEmail{}, s.userEmail(bgCtx, claims.UserID))
-	execCtx = executor.WithExecutionID(execCtx, executionID)
-
-	// Set query timeout from connector config (0 = unlimited)
-	var timeoutCancel context.CancelFunc
-	if timeout > 0 {
-		execCtx, timeoutCancel = context.WithTimeout(execCtx, time.Duration(timeout)*time.Second)
-	}
-	defer func() {
-		if timeoutCancel != nil {
-			timeoutCancel()
-		}
-	}()
-
-	// Resolve the org's per-cell output byte cap (clamped by the platform
-	// ceiling) before broadcasting the running state so a lookup failure does
-	// not leave the cell stuck as running.
-	cellMaxBytes, capErr := s.orgCellOutputMaxBytes(bgCtx, claims.OrgID)
+	// Resolve the per-cell output cap before the mode is decided: a failure here
+	// is an HTTP error on both paths, and an asynchronous caller must never be
+	// told 202 for a run that cannot start.
+	cellMaxBytes, capErr := s.orgCellOutputMaxBytes(context.WithoutCancel(r.Context()), claims.OrgID)
 	if capErr != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load output limits")
 		return
 	}
 
-	// Broadcast executing state and track in Hub (survives page refresh)
-	execStart := time.Now()
-	s.hub.Broadcast(nbID, map[string]any{"type": "cell_executing", "cell_id": cellID, "started_at": execStart, "user_email": s.userEmail(bgCtx, claims.UserID)})
-	s.hub.SetRunning(cellID, nbID, execStart)
-
-	// Execute — respects cancellation, connector timeout, and the org's
-	// per-cell output byte cap (clamped by the platform ceiling).
-	queryStart := time.Now()
-	result, err := exec.Execute(execCtx, resolvedSource, req.Parameters, executor.OutputLimits{MaxBytes: cellMaxBytes, MaxRows: maxRows})
-	wasCancelled := execCtx.Err() != nil
-	execCancel()
-	s.hub.DeleteCancelFunc(cellID)
-	s.hub.UnsetRunning(cellID)
-
-	// Some drivers (ClickHouse) may return empty results instead of context.Canceled
-	// when the query was cancelled mid-flight. Check if our context was cancelled.
-	if err == nil && wasCancelled && (result == nil || len(result.Rows) == 0) {
-		err = context.Canceled
+	run := cellExecution{
+		OrgID:         claims.OrgID,
+		NotebookID:    nbID,
+		CellID:        cellID,
+		UserID:        claims.UserID,
+		UserEmail:     s.userEmail(context.WithoutCancel(r.Context()), claims.UserID),
+		ExecutionID:   requestExecutionID(r),
+		Source:        resolvedSource,
+		AuditSource:   cell.Source,
+		Parameters:    req.Parameters,
+		ConnectorID:   auditConnID,
+		WarehouseID:   warehouseID,
+		WarehouseName: warehouseName,
+		ServiceName:   serviceName,
+		CHUser:        chUser,
+		MaxRows:       maxRows,
+		MaxBytes:      cellMaxBytes,
+		TimeoutSecs:   timeout,
+		ConnectTimeMS: connectTime,
+		StartedAt:     startTime,
+		Exec:          exec,
 	}
 
-	if err != nil {
-		// Check if the query was cancelled by the user
-		errMsg := err.Error()
-		isCancelled := errors.Is(err, context.Canceled) || strings.Contains(errMsg, "context canceled") || strings.Contains(errMsg, "cancelled")
-		switch {
-		case isCancelled:
-			errMsg = "Query cancelled"
-		case errors.Is(err, context.DeadlineExceeded) || strings.Contains(errMsg, "context deadline exceeded"):
-			errMsg = "Query timed out"
-		}
-		// Store error output
-		errTotalTime := time.Since(startTime).Milliseconds()
-		errOutput := models.Output{Type: "error", Data: map[string]string{"message": errMsg}}
-		outJSON, _ := json.Marshal([]models.Output{errOutput})
-		s.db.Pool.Exec(bgCtx, "UPDATE cells SET outputs = $1, duration_ms = $2, last_run_at = NOW(), updated_at = NOW() WHERE id = $3", outJSON, errTotalTime, cellID)
-		s.hub.Broadcast(nbID, map[string]any{"type": "cell_output", "cell_id": cellID, "outputs": []models.Output{errOutput}, "user_email": s.userEmail(bgCtx, claims.UserID)})
-		s.hub.Broadcast(nbID, map[string]any{"type": "cell_cancelled", "cell_id": cellID})
-		status := http.StatusUnprocessableEntity
-		if !isCancelled && executor.IsClickHouseAccessDenied(err) {
-			// A per-user warehouse identity hitting an ungranted table is an
-			// authorization failure, not an unprocessable query.
-			status = http.StatusForbidden
-		}
-		writeError(w, status, errMsg)
+	// Ownership of the executor passes to runCellExecution here, on both paths.
+	handedOff = true
+
+	if wantsAsyncResponse(r) {
+		// A panic in the run must not take the process down: the synchronous path
+		// is protected by net/http's handler recovery, a bare goroutine is not.
+		go func() {
+			defer func() {
+				if p := recover(); p != nil {
+					// runCellExecution's deferred cleanup already released the
+					// cancel handle, the ticker and the running marker while the
+					// panic unwound; unsetting again here would race a re-run of
+					// the same cell and could delete its marker.
+					slog.Error("cell execution panicked",
+						"cell_id", run.CellID, "execution_id", run.ExecutionID, "panic", p)
+				}
+			}()
+			s.runCellExecution(run)
+		}()
+		w.Header().Set("Preference-Applied", preferAsync)
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"status":       "running",
+			"execution_id": run.ExecutionID,
+		})
 		return
 	}
-	// Persisted connector health: a completed run is the success signal (D7).
-	// SQL/semantic errors handled above never flip status. Selection wins today
-	// (requested == served); keep using the served id for future routing changes.
-	s.recordConnectorSuccess(ctx, claims.OrgID, opened.DialedConnectorID)
-	queryTime := time.Since(queryStart).Milliseconds()
 
-	// Store table output
-	renderStart := time.Now()
-	tableOutput := models.Output{Type: "table", Data: result}
-	cellOutputs := []models.Output{tableOutput}
-	outJSON, _ := json.Marshal(cellOutputs)
-	totalTime := time.Since(startTime).Milliseconds()
-	s.db.Pool.Exec(bgCtx, "UPDATE cells SET outputs = $1, duration_ms = $2, last_run_at = NOW(), updated_at = NOW() WHERE id = $3", outJSON, totalTime, cellID)
-	s.hub.Broadcast(nbID, map[string]any{"type": "cell_output", "cell_id": cellID, "outputs": cellOutputs, "user_email": s.userEmail(bgCtx, claims.UserID)})
-	renderTime := time.Since(renderStart).Milliseconds()
-
-	// Count rows
-	rowCount := 0
-	if result != nil {
-		rowCount = len(result.Rows)
+	out := s.runCellExecution(run)
+	if out.Status != http.StatusOK {
+		writeError(w, out.Status, out.Message)
+		return
 	}
-
-	// Store execution log asynchronously
-	go func() {
-		logCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		s.db.Pool.Exec(logCtx,
-			`INSERT INTO cell_execution_logs (cell_id, notebook_id, connector_id, connect_time_ms, query_time_ms, render_time_ms, total_time_ms, row_count)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			cellID, nbID, auditConnID, connectTime, queryTime, renderTime, totalTime, rowCount)
-	}()
 
 	response := map[string]interface{}{
-		"outputs": cellOutputs,
-		"metrics": map[string]interface{}{
-			"connect_time_ms": connectTime,
-			"query_time_ms":   queryTime,
-			"render_time_ms":  renderTime,
-			"total_time_ms":   totalTime,
-		},
+		"outputs": out.Outputs,
+		"metrics": out.Metrics,
 	}
-	// Warehouse-routed runs report the service and warehouse that served them
-	// so the UI can render "ran on <service>"; legacy runs omit routing.
-	if warehouseID != "" {
-		response["routing"] = map[string]interface{}{
-			"warehouse_id":   warehouseID,
-			"warehouse_name": warehouseName,
-			"connector_id":   auditConnID,
-			"connector_name": serviceName,
-			"ch_user":        chUser,
-		}
+	if out.Routing != nil {
+		response["routing"] = out.Routing
 	}
-
 	writeJSON(w, http.StatusOK, response)
-
-	s.audit.Log(bgCtx, audit.Entry{
-		OrgID: claims.OrgID, UserID: claims.UserID,
-		Action: "cell.execute", ResourceType: "cell", ResourceID: cellID,
-		Metadata: auditMetadata(nbID, cellID, auditConnID, cell.Source, rowCount, totalTime, warehouseID, chUser, executionID),
-	})
 }
 
 // auditMetadata builds the cell.execute audit payload. warehouse_id and ch_user

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
-import { useNotebookWs, shouldFlashExecutingCell } from './useNotebookWs'
+import { useNotebookWs, shouldFlashExecutingCell, type CellOutputMeta } from './useNotebookWs'
 
 vi.mock('../api/client', () => ({ getToken: () => 'test-token' }))
 
@@ -197,6 +197,61 @@ describe('useNotebookWs cell_executing', () => {
     const { unmount } = await renderExecutingHook(spy)
     emit(lastSocket(), { type: 'cell_executing', cell_id: 'c3' })
     expect(spy).toHaveBeenCalledWith('c3', undefined, undefined)
+    unmount()
+  })
+})
+
+describe('useNotebookWs cell_output', () => {
+  async function renderOutputHook(spy: (cellId: string, outputs: Array<{ type: string; data: unknown }>, meta: CellOutputMeta) => void) {
+    const hook = renderHook(() => useNotebookWs('nb-1', spy))
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10))
+    })
+    return hook
+  }
+
+  it('forwards the execution metadata carried by a result', async () => {
+    const spy = vi.fn()
+    const { unmount } = await renderOutputHook(spy)
+
+    emit(lastSocket(), {
+      type: 'cell_output',
+      cell_id: 'c1',
+      outputs: [{ type: 'table', data: { columns: [], rows: [] } }],
+      user_email: 'human@example.com',
+      execution_id: 'exec-1',
+      total_time_ms: 1200,
+      metrics: { connect_time_ms: 4, query_time_ms: 1200, render_time_ms: 2, total_time_ms: 1206 },
+      routing: { connector_id: 'conn-1' },
+    })
+
+    expect(spy).toHaveBeenCalledWith(
+      'c1',
+      [{ type: 'table', data: { columns: [], rows: [] } }],
+      {
+        userEmail: 'human@example.com',
+        totalTimeMs: 1200,
+        executionId: 'exec-1',
+        metrics: { connect_time_ms: 4, query_time_ms: 1200, render_time_ms: 2, total_time_ms: 1206 },
+        routing: { connector_id: 'conn-1' },
+      },
+    )
+    unmount()
+  })
+
+  it('still delivers results that carry no metadata', async () => {
+    const spy = vi.fn()
+    const { unmount } = await renderOutputHook(spy)
+
+    emit(lastSocket(), { type: 'cell_output', cell_id: 'c2', outputs: [] })
+
+    expect(spy).toHaveBeenCalledWith('c2', [], {
+      userEmail: undefined,
+      totalTimeMs: undefined,
+      executionId: undefined,
+      metrics: undefined,
+      routing: undefined,
+    })
     unmount()
   })
 })
