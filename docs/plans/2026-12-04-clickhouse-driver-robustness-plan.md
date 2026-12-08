@@ -10,7 +10,7 @@
 
 **Repository layout:** this plan targets the Aether server repository; all paths are relative to its root. `web/` is the frontend workspace of the same repository.
 
-**Sequencing:** Part A and Part B are independent and should land as two pull requests. Part A must land before `2026-12-04-async-cell-execution-plan.md`, which reuses `classifyCellError`.
+**Sequencing:** Part A and Part B are independent fixes, and Part A must precede `2026-12-04-async-cell-execution-plan.md`, which reuses `classifyCellError`. All three land together in one change, reviewed in that order.
 
 **Conventions:** conventional commits (`fix(clickhouse): …`), one commit per task, no direct pushes to `main`.
 
