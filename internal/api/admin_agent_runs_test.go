@@ -422,3 +422,59 @@ func TestAdminAgentRunsListReportsEnrichmentValues(t *testing.T) {
 	require.NoError(t, err)
 	require.WithinDuration(t, time.Now(), parsed, 10*time.Minute)
 }
+
+// TestAdminStopReachesSubscribedEngine pins the replica lifecycle wiring: the
+// admin-stop subscriber is started by StartBackgroundJobs and stopped by
+// Server.Close, so a stop written by another pod (or by this process on its
+// behalf) actually reaches the pod holding the run.
+//
+// The handler call alone is a smoke test — the fixture's run lives in Redis
+// only, so nothing local would prove a subscription exists. The second half
+// registers a run on this very engine and stops it from a second engine on the
+// same Redis. Only the pub/sub broadcast can cancel it before the run's 20s
+// heartbeat, so prompt cancellation is what proves the wiring is live.
+func TestAdminStopReachesSubscribedEngine(t *testing.T) {
+	f := setupRunsFixture(t)
+	rdb := f.srv.Cache.Client()
+
+	// Swap the engine before the jobs start so Server.Close stops the very
+	// subscriber StartBackgroundJobs starts (and the local run below lives in
+	// the engine the server actually serves).
+	local := agent.NewEngine(context.Background(), f.srv.DB().Pool, rdb)
+	f.srv.SetAgentEngineForTest(local)
+
+	jobsCtx, stopJobs := context.WithCancel(context.Background())
+	t.Cleanup(stopJobs)
+	f.srv.StartBackgroundJobs(jobsCtx)
+	defer f.srv.Close()
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = rdb.Del(cleanupCtx, "aether:agent:run-cancel:"+f.sessionID).Err()
+	})
+
+	rec, body := doRunsRequest(t, f.srv, "POST", "/api/v1/admin/agent-runs/"+f.sessionID+"/stop", f.token)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "cancelling", body["state"])
+
+	// A turn of the same session on *this* pod. Starting it clears the intent
+	// key the smoke stop left behind, so only the broadcast below can reach it
+	// inside this test's window.
+	handle, runCtx := local.RunRegistry().Start(context.Background(), agent.RunMeta{
+		SessionID: f.sessionID, OrgID: f.orgID, AgentID: f.agentID, UserID: f.userID, MaxTurns: 90,
+	})
+	defer handle.Finish()
+
+	// Another replica holds no run: it persists the stop and broadcasts it, and
+	// this pod can only learn about it through its subscriber. Retried because
+	// pub/sub has no replay and the subscription may not be attached on the
+	// first publish; duplicate deliveries are no-ops.
+	other := agent.NewEngine(context.Background(), f.srv.DB().Pool, rdb)
+	require.Eventually(t, func() bool {
+		cancelled, err := other.StopSessionRun(context.Background(), f.sessionID, f.userID)
+		require.NoError(t, err)
+		require.Zero(t, cancelled, "the other replica holds no run to cancel locally")
+		return runCtx.Err() != nil
+	}, 5*time.Second, 50*time.Millisecond,
+		"the subscribed replica must cancel its local run from the broadcast, well before the 20s heartbeat")
+}

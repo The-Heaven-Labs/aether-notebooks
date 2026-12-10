@@ -798,8 +798,10 @@ func (e *Engine) ListRuns(ctx context.Context) []RunEntry {
 	return e.runs.List(ctx)
 }
 
-// StartAdminCancelSubscriber subscribes this process to admin stops. Safe to
-// call more than once; only the first call starts a loop.
+// StartAdminCancelSubscriber subscribes this process to admin stops. It is
+// called from Server.StartBackgroundJobs, so every replica applies a stop
+// aimed at a run it holds. Safe to call more than once; only the first call
+// starts a loop.
 func (e *Engine) StartAdminCancelSubscriber(ctx context.Context) {
 	if e.rdb == nil {
 		return
@@ -814,7 +816,8 @@ func (e *Engine) StartAdminCancelSubscriber(ctx context.Context) {
 	go e.adminCancelLoop(subCtx)
 }
 
-// StopAdminCancelSubscriber stops the admin-stop loop (called from Server.Close).
+// StopAdminCancelSubscriber stops the admin-stop loop; Server.Close calls it so
+// the subscription and its goroutine cannot outlive the server.
 func (e *Engine) StopAdminCancelSubscriber() {
 	e.runCancelMu.Lock()
 	cancel := e.runCancelCancel

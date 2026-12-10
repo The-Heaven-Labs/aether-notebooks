@@ -86,4 +86,10 @@ func (s *Server) StartBackgroundJobs(ctx context.Context) {
 	s.startConnPoolIdleLoop(ctx)
 	s.startWarehouseReconcileLoop(ctx)
 	s.startWarehouseInvalidationSubscriber(ctx)
+	// Every replica must apply an admin stop to the runs it holds: the stop
+	// handler persists the intent and broadcasts it, and the pod holding the
+	// run learns about it from this subscription (the heartbeat is only the
+	// backstop for a lost broadcast). Started here, next to the other
+	// process-lifetime loops, and stopped by Server.Close.
+	s.agentEngine.StartAdminCancelSubscriber(ctx)
 }

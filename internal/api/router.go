@@ -294,11 +294,12 @@ func (s *Server) warehouseManagementEnabled() bool {
 // worker. The worker's context is cancelled, so queued runs are dropped and
 // retries stop; an in-flight reconcile may abort between statements or mid-DDL,
 // leaving a partially applied plan that the next start's catch-up converges.
-// It also stops the connection-pool idle ticker and the cross-replica
-// invalidation subscriber before closing the pool. Close waits for the loop
-// goroutines to exit and for the worker's in-flight run to return. It is safe
-// to call multiple times, and must run before the database and cache are closed
-// because the reconcile path uses both.
+// It also stops the connection-pool idle ticker, the cross-replica
+// invalidation subscriber and the agent admin-stop subscriber before closing
+// the pool. Close waits for the loop goroutines to exit and for the worker's
+// in-flight run to return. It is safe to call multiple times, and must run
+// before the database and cache are closed because the reconcile path uses
+// both.
 func (s *Server) Close() {
 	s.closeOnce.Do(func() {
 		// Stop new enqueues before draining the worker so the loop cannot
@@ -314,6 +315,10 @@ func (s *Server) Close() {
 		// Stop the cross-replica invalidation subscriber before the pool so a
 		// late broadcast cannot race CloseAll.
 		s.warehouseInvalidationLoop.stop()
+		// The admin-stop subscriber is started by StartBackgroundJobs; stopping
+		// it here keeps its Redis subscription and goroutine from outliving the
+		// server that owns the runs it would cancel.
+		s.agentEngine.StopAdminCancelSubscriber()
 		s.connPool.CloseAll()
 	})
 }
