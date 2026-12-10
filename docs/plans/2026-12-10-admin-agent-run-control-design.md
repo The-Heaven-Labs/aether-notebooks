@@ -9,8 +9,7 @@ Branch: `feat/admin-agent-session-state`
 Admins have no single place to see which agent sessions are executing right now and no way to
 intervene when a run misbehaves. Historical usage exists (`/agents/stats`), but it is aggregated
 after the fact. What is missing is live operational state: who is running, on which agent, notebook
-and model, for how long, with how many tokens spent, and two controls — stop the current run, or
-end the session's current state.
+and model, for how long, with how many tokens spent, and one control: stop the current run.
 
 The panel must not expose chat content, prompts, tool arguments, SQL, or message bodies. Only
 identifying titles and counters.
@@ -131,18 +130,16 @@ context (HTTP/webhook, SQL drivers) abort promptly; a tool blocked in a non-cont
 finishes first. This is identical to the user-facing Cancel behavior and is documented in the UI
 copy.
 
-### Ending a session state
+### One action, not two
 
-"End session" is not a kill switch for the session record. It:
+An earlier draft had "Stop run" and "End session". They collapse into one. Because a session is
+always resumable — a later message continues normally — "ending the session state" is exactly
+stopping the current turn, plus a transient `ended_at` marker that the next turn would have to
+clear again. The marker changes no behavior, so it is dropped: **one action, Stop run**, and
+`ended_at` is never touched.
 
-1. Sets `agent_sessions.ended_at = NOW()` (wiring the currently unused `SessionStore.EndSession`).
-2. Broadcasts the same cancel, so the current turn stops and its partial output is kept, exactly as
-   a user cancel does.
-3. Audits the action.
-
-A later message resumes the session normally. To keep `ended_at` meaningful while the session is
-active again, `ProcessMessage` clears `ended_at` when a new turn starts. No message path is
-rejected because a session was ended.
+Stop cancels the turn cooperatively: partial output is kept, exactly as a user cancel does, and the
+session can be used again immediately. `SessionStore.EndSession` stays unused.
 
 ## API
 
@@ -200,14 +197,9 @@ Authorizes the session's org, broadcasts the cancel, audits
 - `404` for an unknown or foreign-org session.
 - `403` for a non-admin.
 
-### `POST /api/v1/admin/agent-runs/{session_id}/end`
-
-Sets `ended_at`, broadcasts the cancel, audits `agent_session.admin_end`. Idempotent; returns the
-`ended_at`. Foreign-org and non-admin behave as above.
-
 ### CLI (small addition)
 
-`aether agents runs list|stop|end` mirroring the endpoints, following the CLI-first convention for
+`aether agents runs list|stop` mirroring the endpoints, following the CLI-first convention for
 API access.
 
 ## Frontend
@@ -221,7 +213,7 @@ New lazy route `/agents/live` plus a nav entry visible only to org admins and pl
 - **Platform-only:** Org column and org filter.
 - **Filters:** state and agent, applied client-side to the polled page.
 - **Polling:** React Query `refetchInterval: 3000`, no cache reuse; the poll pauses in a hidden tab.
-- **Actions:** `Stop run` while active; `End session` behind `ConfirmDialog`. Inline result plus
+- **Actions:** `Stop run` while active. Inline result plus
   accessible status announcement; the row updates on the next poll.
 - Empty state, error banner, skeleton loading, responsive card fallback under a narrow breakpoint.
 - Tokens are formatted with the existing helpers in `utils/agentStats`; dates with the app's
@@ -232,7 +224,7 @@ New lazy route `/agents/live` plus a nav entry visible only to org admins and pl
 - The API response cannot leak content: the query and the registry never read message or cell data.
 - Authorization is resolved from the session → agent → org, not from client input. Foreign-org
   sessions return `404` to avoid existence leaks; platform admins bypass.
-- Both actions are audited with actor, org, and session.
+- The stop action is audited with actor, org, and session.
 - Rate/volume: only live runs are listed and the response is capped; no unbounded SCAN result is
   returned.
 
@@ -254,8 +246,10 @@ New lazy route `/agents/live` plus a nav entry visible only to org admins and pl
   transitions, heartbeat + TTL with shortened seams, cancel via `CancelSession` aborts
   `ProcessMessage` and publishes the `cancelled` event, in-memory fallback without Redis.
 - **API:** authz matrix (org admin in/out of org, platform admin, viewer, anonymous), org scoping,
-  response contains no content fields, stop idempotence, end sets `ended_at`, a later turn clears
-  it, audit rows written.
+  response contains no content fields, stop idempotence, audit rows written, and `ended_at`
+  untouched by a stop.
+- **Docs:** the design must match the implementation; a stop never mutates session lifecycle
+  columns.
 - **Frontend:** Vitest for gating, rendering, filters, confirm flows, and poll-driven refresh;
   real-browser validation with `agent-browser` is mandatory for the UI.
 - **Gate:** `task check`, `cd web && npx tsc --noEmit`, `cd web && npm run build`,
