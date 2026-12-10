@@ -60,6 +60,26 @@ func TestRunRegistryCancelIsIdempotent(t *testing.T) {
 	require.Equal(t, RunStateCancelling, runs[0].State)
 }
 
+// TestRunRegistryCancellingIsTerminal pins that a stop wins over every later
+// transition: a confirm or question resolving after the cancel used to relabel
+// the run running/waiting_*, which made a cancelled turn read as live.
+func TestRunRegistryCancellingIsTerminal(t *testing.T) {
+	reg := NewRunRegistry(nil)
+	handle, _ := reg.Start(context.Background(), RunMeta{SessionID: "sess-terminal", OrgID: "org-1"})
+	defer handle.Finish()
+
+	require.Equal(t, 1, reg.CancelSession("sess-terminal"))
+	handle.SetState(RunStateWaitingConfirmation)
+	handle.SetState(RunStateRunning)
+	handle.SetTurn(4)
+
+	runs, err := reg.List(context.Background())
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	require.Equal(t, RunStateCancelling, runs[0].State, "cancelling must stay terminal")
+	require.Equal(t, 4, runs[0].Turn, "turn accounting still advances on a cancelled run")
+}
+
 // runsRedisURL returns the Redis URL for run registry tests, skipping when the
 // environment does not configure one (unit-only runs, no Redis available).
 //

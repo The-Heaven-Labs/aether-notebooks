@@ -79,6 +79,7 @@ func TestEngineRunMethodsDegradeWithoutRegistryOrStreams(t *testing.T) {
 	runs, err := bare.ListRuns(context.Background())
 	require.NoError(t, err)
 	require.Empty(t, runs)
+	require.NotNil(t, runs, "an empty list must serialise as [] rather than null")
 	require.Equal(t, 0, bare.CancelSessionRuns("sess-bare", "stopped_by_admin"))
 	require.Equal(t, 0, bare.StopSessionRun(context.Background(), "sess-bare", "tester"))
 

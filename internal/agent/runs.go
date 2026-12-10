@@ -186,13 +186,21 @@ func (r *RunRegistry) Start(parent context.Context, meta RunMeta) (*RunHandle, c
 	r.runs[run.runID] = run
 	r.mu.Unlock()
 	r.persist(run, run.snapshot())
-	go r.heartbeat(ctx, run)
+	go r.heartbeat(run)
 	return &RunHandle{reg: r, run: run, ctx: ctx}, ctx
 }
 
 func (r *RunRegistry) setState(run *localRun, state RunState) {
 	run.mu.Lock()
 	if run.entry.State == state {
+		run.mu.Unlock()
+		return
+	}
+	// cancelling is terminal: a stop that lands while a confirm or question is
+	// pending must not be regressed back to running/waiting_* by the resolve
+	// path that follows, or the admin view would report a cancelled turn as
+	// live until it unwinds.
+	if run.entry.State == RunStateCancelling {
 		run.mu.Unlock()
 		return
 	}
@@ -255,7 +263,7 @@ func (r *RunRegistry) finish(run *localRun) {
 	})
 }
 
-func (r *RunRegistry) heartbeat(ctx context.Context, run *localRun) {
+func (r *RunRegistry) heartbeat(run *localRun) {
 	defer close(run.heartbeatDone)
 	if r.rdb == nil {
 		return
@@ -477,7 +485,9 @@ func (e *Engine) StopSessionRun(ctx context.Context, sessionID, requestedBy stri
 // ListRuns returns every live run visible through the registry (local + Redis).
 func (e *Engine) ListRuns(ctx context.Context) ([]RunEntry, error) {
 	if e.runs == nil {
-		return nil, nil
+		// Empty, not nil: the admin endpoint serialises this straight to JSON,
+		// and a nil slice would render as null instead of [].
+		return []RunEntry{}, nil
 	}
 	return e.runs.List(ctx)
 }
