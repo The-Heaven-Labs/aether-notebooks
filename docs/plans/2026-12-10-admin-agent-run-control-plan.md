@@ -4,7 +4,7 @@
 
 **Goal:** Give org and platform admins a live, content-free view of every running agent turn plus a cross-replica Stop action.
 
-**Architecture:** `agent.Engine.ProcessMessage` registers each turn in a Redis run registry (90s TTL, 20s heartbeat) and cancels it through a Redis pub/sub channel, so any replica can see and stop any run. Three admin endpoints read the registry and enrich it from Postgres without touching message content. One `/agents/live` page polls every 3s and offers Stop.
+**Architecture:** `agent.Engine.ProcessMessage` registers each turn in a Redis run registry (90s TTL, 20s heartbeat) and cancels it through a Redis pub/sub channel, so any replica can see and stop any run. Two admin endpoints read the registry and enrich it from Postgres without touching message content. One `/agents/live` page polls every 3s and offers Stop.
 
 **Tech Stack:** Go (net/http ServeMux, pgx, go-redis), React + TypeScript + React Query + Vitest + MSW.
 
@@ -295,7 +295,8 @@ func (r *RunRegistry) localRuns(sessionID string) []*localRun {
 	return out
 }
 
-// List returns the live runs known to this process. Task 2 widens it to Redis.
+// List returns the live runs known to this process. The Redis-backed variant
+// replaces the body in the next task.
 func (r *RunRegistry) List(_ context.Context) ([]RunEntry, error) {
 	r.mu.RLock()
 	entries := make([]RunEntry, 0, len(r.runs))
@@ -1002,7 +1003,14 @@ func TestAdminAgentRunsListIsOrgScoped(t *testing.T) {
 		Runs []map[string]any `json:"runs"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &platformBody))
-	require.Len(t, platformBody.Runs, 2, "platform admin sees every org")
+	seen := map[string]bool{}
+	for _, row := range platformBody.Runs {
+		seen[row["session_id"].(string)] = true
+	}
+	// Other packages may leave registry entries in the shared Redis while the
+	// suite runs in parallel, so assert presence rather than an exact count.
+	require.True(t, seen[f.sessionID], "platform admin must see the first org's run")
+	require.True(t, seen[otherSession], "platform admin must see the second org's run")
 }
 ```
 
@@ -1665,6 +1673,7 @@ Expected: FAIL — cannot resolve `../pages/AgentRunsPage`.
 Create `web/src/pages/AgentRunsPage.tsx`:
 
 ```tsx
+import type React from 'react'
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, Square } from 'lucide-react'
