@@ -502,16 +502,18 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 		json.Unmarshal(toolIDs, &agent.ToolIDs)
 	}
 
-	maxTurnsForRun := 90
+	// One derivation for both the registry's MaxTurns and the loop bound below:
+	// they must agree, and a second copy could silently drift.
+	maxTurns := 90
 	if agent.MaxTurns != nil && *agent.MaxTurns > 0 {
-		maxTurnsForRun = *agent.MaxTurns
+		maxTurns = *agent.MaxTurns
 	}
-	runCtx, run := e.startRun(ctx, RunMeta{
+	run, runCtx := e.startRun(ctx, RunMeta{
 		SessionID: sessionID,
 		OrgID:     agent.OrgID,
 		AgentID:   agent.ID,
 		UserID:    session.UserID,
-		MaxTurns:  maxTurnsForRun,
+		MaxTurns:  maxTurns,
 	})
 	defer run.Finish()
 	ctx = runCtx
@@ -989,10 +991,6 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 	}
 	toolDefTokens := e.tokenCounter.CountToolDefs(toolsList, modelName)
 
-	maxTurns := 90
-	if agent.MaxTurns != nil && *agent.MaxTurns > 0 {
-		maxTurns = *agent.MaxTurns
-	}
 	var allToolCalls []models.ToolCall
 	modelCalls := 0
 	apiInputTotal := 0
@@ -1359,13 +1357,18 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 				RecordConnectorActivity: e.RecordConnectorActivity,
 				QuestionFunc: func(question string, options any, allowCustom bool) (string, error) {
 					ch := make(chan string, 1)
-					e.SetQuestionPending(sessionID, ch)
 					// Headless/API session: answer immediately so the select below
 					// receives a response instead of blocking until ctx deadline.
 					// Deliberately reports the absence of a user rather than
-					// picking an option — the agent decides how to proceed.
+					// picking an option — the agent decides how to proceed. The
+					// answer goes straight into the channel instead of through the
+					// pending map, so a headless turn neither advertises a
+					// transient waiting_answer state nor pays two synchronous
+					// Redis writes for a round-trip nobody observes.
 					if session.AutoAnswerQuestions {
-						e.ResolveQuestion(sessionID, noInteractiveUserAnswer)
+						ch <- noInteractiveUserAnswer
+					} else {
+						e.SetQuestionPending(sessionID, ch)
 					}
 					if onEvent != nil {
 						onEvent(EngineEvent{
@@ -1386,9 +1389,15 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 
 			if toolDef.ConfirmRequired && onEvent != nil {
 				ch := make(chan ToolConfirmResult, 1)
-				e.SetToolConfirm(sessionID, ch)
+				// Headless/API session: approve straight into the channel, so the
+				// turn neither advertises a transient waiting_confirmation state
+				// nor pays two synchronous Redis writes for a round-trip nobody
+				// observes. The tool_confirm_required event below still goes out,
+				// so attached clients render the call exactly as before.
 				if session.AutoApproveTools {
-					e.ResolveToolConfirm(sessionID, true, tc.Function.Name)
+					ch <- ToolConfirmResult{Approved: true, ToolName: tc.Function.Name}
+				} else {
+					e.SetToolConfirm(sessionID, ch)
 				}
 				eventArgs := tc.Function.Arguments
 				var currentSource string

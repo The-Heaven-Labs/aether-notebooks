@@ -2,8 +2,13 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -41,20 +46,218 @@ func TestEngineRunStatesFollowConfirmAndQuestion(t *testing.T) {
 	engine.SetToolConfirm("sess-state", make(chan ToolConfirmResult, 1))
 	runs, err := engine.ListRuns(context.Background())
 	require.NoError(t, err)
+	require.Len(t, runs, 1)
 	require.Equal(t, RunStateWaitingConfirmation, runs[0].State)
 
 	engine.ResolveToolConfirm("sess-state", true, "tool")
 	runs, err = engine.ListRuns(context.Background())
 	require.NoError(t, err)
+	require.Len(t, runs, 1)
 	require.Equal(t, RunStateRunning, runs[0].State)
 
 	engine.SetQuestionPending("sess-state", make(chan string, 1))
 	runs, err = engine.ListRuns(context.Background())
 	require.NoError(t, err)
+	require.Len(t, runs, 1)
 	require.Equal(t, RunStateWaitingAnswer, runs[0].State)
 
 	engine.ResolveQuestion("sess-state", "answer")
 	runs, err = engine.ListRuns(context.Background())
 	require.NoError(t, err)
+	require.Len(t, runs, 1)
 	require.Equal(t, RunStateRunning, runs[0].State)
+}
+
+// TestEngineRunMethodsDegradeWithoutRegistryOrStreams pins the nil-handle
+// invariant the run registry is built around: a bare engine (no registry, no
+// stream manager) answers empty lists and zero transitions instead of
+// panicking, and a cancel that has a registry but no stream manager still
+// cancels without a publish.
+func TestEngineRunMethodsDegradeWithoutRegistryOrStreams(t *testing.T) {
+	bare := &Engine{}
+
+	runs, err := bare.ListRuns(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, runs)
+	require.Equal(t, 0, bare.CancelSessionRuns("sess-bare", "stopped_by_admin"))
+	require.Equal(t, 0, bare.StopSessionRun(context.Background(), "sess-bare", "tester"))
+
+	handle, runCtx := bare.startRun(context.Background(), RunMeta{SessionID: "sess-bare"})
+	require.Nil(t, handle)
+	require.NoError(t, runCtx.Err(), "without a registry the caller's context is used unchanged")
+	require.NotPanics(t, handle.Finish)
+
+	noStreams := &Engine{runs: NewRunRegistry(nil)}
+	h, cancelCtx := noStreams.runs.Start(context.Background(), RunMeta{SessionID: "sess-no-streams", OrgID: "org-1"})
+	defer h.Finish()
+
+	require.Equal(t, 1, noStreams.CancelSessionRuns("sess-no-streams", "stopped_by_admin"))
+	require.ErrorIs(t, cancelCtx.Err(), context.Canceled)
+}
+
+// TestEngineStopSessionRunCancelsLocallyWhenPublishFails covers the no-Redis
+// (and degraded-Redis) fallback: the broadcast may fail, but the replica that
+// holds the run must still stop it and tell its attached clients.
+func TestEngineStopSessionRunCancelsLocallyWhenPublishFails(t *testing.T) {
+	// Nothing listens on port 1, so the publish fails fast.
+	rdb := redis.NewClient(&redis.Options{
+		Addr:        "127.0.0.1:1",
+		DialTimeout: 100 * time.Millisecond,
+		MaxRetries:  -1,
+	})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	engine := &Engine{rdb: rdb, runs: NewRunRegistry(nil), streams: NewStreamManager(nil)}
+	sessionID := uniqueRunSession()
+	handle, runCtx := engine.runs.Start(context.Background(), RunMeta{SessionID: sessionID, OrgID: "org-1"})
+	defer handle.Finish()
+	sub, unsub := engine.SubscribeSession(sessionID, 8, true)
+	defer unsub()
+
+	require.Equal(t, 1, engine.StopSessionRun(context.Background(), sessionID, "tester"))
+	require.ErrorIs(t, runCtx.Err(), context.Canceled)
+
+	select {
+	case evt := <-sub:
+		msg, ok := evt.Msg.(map[string]any)
+		require.True(t, ok, "cancelled event must be a map, got %T", evt.Msg)
+		require.Equal(t, "cancelled", msg["type"])
+		require.Equal(t, "stopped_by_admin", msg["reason"])
+	default:
+		t.Fatal("expected a local cancelled event even when the broadcast fails")
+	}
+}
+
+// goroutineDump returns every goroutine stack, used to prove a stopped loop
+// actually exited: the admin-cancel loop used to range over go-redis's channel,
+// which only closes on pubsub.Close(), so cancellation left it (and its Redis
+// subscription) alive for the process lifetime.
+func goroutineDump() string {
+	buf := make([]byte, 1<<20)
+	return string(buf[:runtime.Stack(buf, true)])
+}
+
+// publishAdminStop broadcasts an admin stop without touching any local registry,
+// exactly like another replica would.
+func publishAdminStop(t *testing.T, rdb *redis.Client, sessionID string) {
+	t.Helper()
+	payload, err := json.Marshal(runCancelRequest{
+		SessionID: sessionID, Reason: "stopped_by_admin",
+		RequestedBy: "tester", RequestedAt: time.Now().UTC(),
+	})
+	require.NoError(t, err)
+	require.NoError(t, rdb.Publish(context.Background(), runCancelTopic, payload).Err())
+}
+
+func cleanupRunStreamKeys(t *testing.T, rdb *redis.Client, sessionID string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = rdb.Del(ctx, sessionStreamSeqKey(sessionID), sessionStreamBufferKey(sessionID)).Err()
+	})
+}
+
+// TestEngineAdminCancelSubscriberStops covers StopAdminCancelSubscriber and the
+// Stop -> Start cycle: the loop must exit on cancellation (no leaked goroutine
+// or Redis subscription) and a started loop must consume broadcasts again.
+func TestEngineAdminCancelSubscriberStops(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	sessionID := uniqueRunSession()
+	cleanupRunStreamKeys(t, rdb, sessionID)
+
+	engine := &Engine{rdb: rdb, runs: NewRunRegistry(rdb), streams: NewStreamManager(rdb)}
+
+	engine.StartAdminCancelSubscriber(context.Background())
+	engine.StartAdminCancelSubscriber(context.Background()) // idempotent: one loop only
+
+	// Prove the loop is actually subscribed and consuming before stopping it:
+	// a stop published now must reach it. Retried because the subscription may
+	// not be established on the first publish (pub/sub has no replay).
+	first, firstCtx := engine.runs.Start(context.Background(), RunMeta{SessionID: sessionID, OrgID: "org-1"})
+	require.Eventually(t, func() bool {
+		publishAdminStop(t, rdb, sessionID)
+		select {
+		case <-firstCtx.Done():
+			return true
+		default:
+			return false
+		}
+	}, 10*time.Second, 100*time.Millisecond, "the started subscriber must consume broadcasts")
+	first.Finish()
+
+	engine.StopAdminCancelSubscriber()
+
+	// The loop used to range over go-redis's channel, which only closes on
+	// pubsub.Close(), so cancellation leaked the goroutine (and its Redis
+	// subscription) for the process lifetime — and each restart added another.
+	require.Eventually(t, func() bool {
+		return !strings.Contains(goroutineDump(), "agent.(*Engine).adminCancelLoop")
+	}, 5*time.Second, 20*time.Millisecond,
+		"StopAdminCancelSubscriber must end the loop goroutine instead of leaking it")
+
+	engine.StartAdminCancelSubscriber(context.Background())
+	defer engine.StopAdminCancelSubscriber()
+
+	handle, runCtx := engine.runs.Start(context.Background(), RunMeta{SessionID: sessionID, OrgID: "org-1"})
+	defer handle.Finish()
+
+	require.Eventually(t, func() bool {
+		publishAdminStop(t, rdb, sessionID)
+		select {
+		case <-runCtx.Done():
+			return true
+		default:
+			return false
+		}
+	}, 10*time.Second, 100*time.Millisecond,
+		"a restarted admin-cancel subscriber must consume broadcasts again")
+}
+
+// TestEngineStopSessionRunReachesOtherReplica is the cross-replica path: replica
+// A (which holds no run) broadcasts, replica B's subscriber cancels its run and
+// publishes the cancelled event that attached clients render.
+func TestEngineStopSessionRunReachesOtherReplica(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	sessionID := uniqueRunSession()
+	cleanupRunStreamKeys(t, rdb, sessionID)
+
+	engineA := &Engine{rdb: rdb, runs: NewRunRegistry(rdb), streams: NewStreamManager(rdb)}
+	engineB := &Engine{rdb: rdb, runs: NewRunRegistry(rdb), streams: NewStreamManager(rdb)}
+
+	subCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	engineB.StartAdminCancelSubscriber(subCtx)
+	defer engineB.StopAdminCancelSubscriber()
+
+	handleB, runCtx := engineB.runs.Start(context.Background(), RunMeta{SessionID: sessionID, OrgID: "org-1"})
+	defer handleB.Finish()
+	sub, unsub := engineB.SubscribeSession(sessionID, 16, false)
+	defer unsub()
+
+	// A holds no run, so its own registry transitions nothing; the run lives on
+	// B and only the broadcast can stop it.
+	require.Equal(t, 0, engineA.StopSessionRun(context.Background(), sessionID, "tester"))
+	require.Eventually(t, func() bool {
+		// Retried because B's subscription may not be established on the first
+		// publish (pub/sub has no replay); duplicate deliveries are no-ops.
+		engineA.StopSessionRun(context.Background(), sessionID, "tester")
+		select {
+		case <-runCtx.Done():
+			return true
+		default:
+			return false
+		}
+	}, 10*time.Second, 100*time.Millisecond,
+		"the replica holding the run must cancel it from another replica's broadcast")
+
+	select {
+	case evt := <-sub:
+		msg, ok := evt.Msg.(map[string]any)
+		require.True(t, ok, "cancelled event must be a map, got %T", evt.Msg)
+		require.Equal(t, "cancelled", msg["type"])
+		require.Equal(t, "stopped_by_admin", msg["reason"])
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the cancelled stream event")
+	}
 }

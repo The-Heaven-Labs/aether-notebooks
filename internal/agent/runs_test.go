@@ -170,6 +170,28 @@ func TestRunRegistryRedisVisibilityAndExpiry(t *testing.T) {
 	require.Zero(t, exists, "Finish must delete the redis entry")
 }
 
+// TestRunRegistryCancelSkipsFinishedRun covers the window inside finish(): the
+// done channel is closed before the map entry is deleted, so a stop landing
+// there must not report — or publish — a cancellation for a turn that already
+// finished.
+func TestRunRegistryCancelSkipsFinishedRun(t *testing.T) {
+	reg := NewRunRegistry(nil)
+	handle, runCtx := reg.Start(context.Background(), RunMeta{SessionID: "sess-finished", OrgID: "org-1"})
+
+	// Recreate the finish() window: done closed, entry still registered.
+	close(handle.run.done)
+
+	require.Equal(t, 0, reg.CancelSession("sess-finished"),
+		"a finished run must not be reported as transitioned")
+	require.NoError(t, runCtx.Err(), "a finished run must not be cancelled")
+
+	// Tidy up without re-closing done (Finish would).
+	handle.run.cancel()
+	reg.mu.Lock()
+	delete(reg.runs, handle.run.runID)
+	reg.mu.Unlock()
+}
+
 // TestRunRegistryHeartbeatRefreshesTTL proves the heartbeat keeps extending the
 // entry TTL (the whole reason a crashed pod's runs eventually expire).
 func TestRunRegistryHeartbeatRefreshesTTL(t *testing.T) {

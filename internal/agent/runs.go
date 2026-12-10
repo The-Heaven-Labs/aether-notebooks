@@ -220,12 +220,17 @@ func (r *RunRegistry) finish(run *localRun) {
 		run.cancel()
 
 		// Wait out a heartbeat tick that is already writing, so no heartbeat
-		// write can land after the delete below. The wait is bounded so a
-		// future early return in the heartbeat goroutine cannot make every
-		// deferred Finish block.
+		// write can land after the delete below. Only this wait is bounded by
+		// the timer: the tail can still add one persist's worth of time under
+		// writeMu plus the delete's own budget, so a degraded Redis can stretch
+		// a deferred Finish to roughly 3x runRedisTimeout. That is a deliberate
+		// upper bound — the alternative (racing the write) resurrects the key
+		// of a finished run.
+		timer := time.NewTimer(runRedisTimeout)
 		select {
 		case <-run.heartbeatDone:
-		case <-time.After(runRedisTimeout):
+			timer.Stop()
+		case <-timer.C:
 		}
 
 		// Close the run under its write lock: a persist already holding the
@@ -319,6 +324,16 @@ func (r *RunRegistry) SetSessionState(sessionID string, state RunState) {
 func (r *RunRegistry) CancelSession(sessionID string) int {
 	n := 0
 	for _, run := range r.localRuns(sessionID) {
+		// A stop that lands just as a turn completes must not report the run as
+		// transitioned: finish() closes done but never sets cancelRequested, so
+		// the CAS below would otherwise relabel a finished turn "cancelled" and
+		// publish that to attached clients. The window between this check and
+		// the CAS stays tiny by design; the cheap guard removes the common case.
+		select {
+		case <-run.done:
+			continue
+		default:
+		}
 		if !run.cancelRequested.CompareAndSwap(false, true) {
 			continue
 		}
@@ -433,7 +448,11 @@ func (e *Engine) CancelSessionRuns(sessionID, reason string) int {
 		if reason == "" {
 			reason = "stopped_by_admin"
 		}
-		e.PublishSessionEvent(sessionID, map[string]any{"type": "cancelled", "reason": reason})
+		// A bare test engine can hold a registry without a stream manager; the
+		// cancel itself must still work there instead of panicking.
+		if e.streams != nil {
+			e.PublishSessionEvent(sessionID, map[string]any{"type": "cancelled", "reason": reason})
+		}
 	}
 	return n
 }
@@ -507,16 +526,9 @@ func (e *Engine) adminCancelLoop(ctx context.Context) {
 			continue
 		}
 		backoff = time.Second
-		channel := pubsub.Channel()
-		for msg := range channel {
-			var req runCancelRequest
-			if err := json.Unmarshal([]byte(msg.Payload), &req); err != nil || req.SessionID == "" {
-				continue
-			}
-			e.CancelSessionRuns(req.SessionID, req.Reason)
-		}
+		drained := e.pumpAdminCancels(ctx, pubsub.Channel())
 		pubsub.Close()
-		if ctx.Err() != nil {
+		if !drained {
 			return
 		}
 		if !sleepCtx(ctx, time.Second) {
@@ -525,12 +537,43 @@ func (e *Engine) adminCancelLoop(ctx context.Context) {
 	}
 }
 
-// startRun registers the turn and returns its cancelable context. A nil
-// registry (bare test engines) transparently degrades to the caller's context.
-func (e *Engine) startRun(parent context.Context, meta RunMeta) (context.Context, *RunHandle) {
-	if e.runs == nil {
-		return parent, nil
+// pumpAdminCancels delivers admin-stop messages until ctx is cancelled (returns
+// false — the caller must stop) or the channel closes and the loop should
+// reconnect (returns true).
+//
+// It selects on ctx.Done() instead of ranging over the channel on purpose:
+// go-redis feeds pubsub.Channel() from Receive(context.TODO()) and only closes
+// the channel on pubsub.Close(), which the caller reaches after this returns.
+// A plain range would therefore outlive cancellation, leaking the goroutine and
+// its Redis subscription for the process lifetime, so a Stop -> Start cycle
+// leaves a second permanently-subscribed loop. pumpSessionLive in stream.go
+// follows the same convention.
+func (e *Engine) pumpAdminCancels(ctx context.Context, channel <-chan *redis.Message) bool {
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case msg, ok := <-channel:
+			if !ok {
+				return ctx.Err() == nil
+			}
+			var req runCancelRequest
+			if err := json.Unmarshal([]byte(msg.Payload), &req); err != nil || req.SessionID == "" {
+				continue
+			}
+			e.CancelSessionRuns(req.SessionID, req.Reason)
+		}
 	}
-	handle, ctx := e.runs.Start(parent, meta)
-	return ctx, handle
+}
+
+// startRun registers the turn. A nil registry (bare test engines)
+// transparently degrades to the caller's context with a nil handle.
+//
+// The result order matches RunRegistry.Start (handle, then context) so the two
+// cannot be swapped silently at a call site.
+func (e *Engine) startRun(parent context.Context, meta RunMeta) (*RunHandle, context.Context) {
+	if e.runs == nil {
+		return nil, parent
+	}
+	return e.runs.Start(parent, meta)
 }
