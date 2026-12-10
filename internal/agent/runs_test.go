@@ -2,10 +2,13 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
@@ -59,6 +62,10 @@ func TestRunRegistryCancelIsIdempotent(t *testing.T) {
 
 // runsRedisURL returns the Redis URL for run registry tests, skipping when the
 // environment does not configure one (unit-only runs, no Redis available).
+//
+// This duplicates redisStreamURL in stream_redis_test.go on purpose: that file
+// is package agent_test (external) while this one is package agent, so the two
+// test packages cannot share helpers through the same identifier space.
 func runsRedisURL(t *testing.T) string {
 	t.Helper()
 	url := os.Getenv("AETHER_REDIS_URL")
@@ -68,40 +75,223 @@ func runsRedisURL(t *testing.T) string {
 	return url
 }
 
-func TestRunRegistryRedisVisibilityAndExpiry(t *testing.T) {
-	url := runsRedisURL(t)
-	opt, err := redis.ParseURL(url)
+// newRunsRedisClient returns a client for direct key assertions plus a
+// per-test cleanup.
+func newRunsRedisClient(t *testing.T) *redis.Client {
+	t.Helper()
+	opt, err := redis.ParseURL(runsRedisURL(t))
 	require.NoError(t, err)
 	rdb := redis.NewClient(opt)
 	require.NoError(t, rdb.Ping(context.Background()).Err())
 	t.Cleanup(func() { _ = rdb.Close() })
+	return rdb
+}
+
+// uniqueRunSession returns a session id no other test or replica uses, so
+// assertions never depend on the shared run keyspace being empty.
+func uniqueRunSession() string {
+	return "test-runs-" + uuid.NewString()
+}
+
+// cleanupRunKey removes a run key when the test ends, so a failing assertion
+// cannot leak state into the next run.
+func cleanupRunKey(t *testing.T, rdb *redis.Client, runID string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = rdb.Del(ctx, runKeyPrefix+runID).Err()
+	})
+}
+
+// shortenRunTimings narrows the registry timings for the duration of one test.
+// The restore runs after the test's own defers, so every run started here has
+// already finished its heartbeat before the production values come back.
+func shortenRunTimings(t *testing.T, ttl, heartbeat, timeout time.Duration) {
+	t.Helper()
+	prevTTL, prevHeartbeat, prevTimeout := runEntryTTL, runHeartbeatEvery, runRedisTimeout
+	runEntryTTL, runHeartbeatEvery, runRedisTimeout = ttl, heartbeat, timeout
+	t.Cleanup(func() {
+		runEntryTTL, runHeartbeatEvery, runRedisTimeout = prevTTL, prevHeartbeat, prevTimeout
+	})
+}
+
+// findRunEntry returns the entry for runID, ignoring unrelated foreign runs.
+func findRunEntry(entries []RunEntry, runID string) (RunEntry, bool) {
+	for _, entry := range entries {
+		if entry.RunID == runID {
+			return entry, true
+		}
+	}
+	return RunEntry{}, false
+}
+
+func runIDOf(handle *RunHandle) string { return handle.run.runID }
+
+func TestRunRegistryRedisVisibilityAndExpiry(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	sessionID := uniqueRunSession()
 
 	regA := NewRunRegistry(rdb)
 	regB := NewRunRegistry(rdb)
 	handleA, _ := regA.Start(context.Background(), RunMeta{
-		SessionID: "sess-redis", OrgID: "org-1", AgentID: "agent-1", UserID: "user-1", MaxTurns: 10,
+		SessionID: sessionID, OrgID: "org-1", AgentID: "agent-1", UserID: "user-1", MaxTurns: 10,
 	})
 	defer handleA.Finish()
+	runID := runIDOf(handleA)
+	cleanupRunKey(t, rdb, runID)
 
 	runsB, err := regB.List(context.Background())
 	require.NoError(t, err)
-	require.Len(t, runsB, 1)
-	require.Equal(t, "sess-redis", runsB[0].SessionID)
-	require.Equal(t, "running", string(runsB[0].State))
+	entry, found := findRunEntry(runsB, runID)
+	require.True(t, found, "run %s must be visible to another registry", runID)
+	require.Equal(t, sessionID, entry.SessionID)
+	require.Equal(t, RunStateRunning, entry.State)
 
-	ttl, err := rdb.TTL(context.Background(), runKeyPrefix+runsB[0].RunID).Result()
+	ttl, err := rdb.TTL(context.Background(), runKeyPrefix+runID).Result()
 	require.NoError(t, err)
 	require.Greater(t, ttl, time.Duration(0))
 
 	handleA.SetState(RunStateWaitingAnswer)
 	runsB, err = regB.List(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, RunStateWaitingAnswer, runsB[0].State)
+	entry, found = findRunEntry(runsB, runID)
+	require.True(t, found)
+	require.Equal(t, RunStateWaitingAnswer, entry.State)
 
 	handleA.Finish()
 	runsB, err = regB.List(context.Background())
 	require.NoError(t, err)
-	require.Empty(t, runsB)
+	_, found = findRunEntry(runsB, runID)
+	require.False(t, found, "a finished run must disappear from remote listings")
+
+	exists, err := rdb.Exists(context.Background(), runKeyPrefix+runID).Result()
+	require.NoError(t, err)
+	require.Zero(t, exists, "Finish must delete the redis entry")
+}
+
+// TestRunRegistryHeartbeatRefreshesTTL proves the heartbeat keeps extending the
+// entry TTL (the whole reason a crashed pod's runs eventually expire).
+func TestRunRegistryHeartbeatRefreshesTTL(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	shortenRunTimings(t, 2*time.Second, 100*time.Millisecond, time.Second)
+
+	reg := NewRunRegistry(rdb)
+	handle, _ := reg.Start(context.Background(), RunMeta{SessionID: uniqueRunSession(), OrgID: "org-1"})
+	defer handle.Finish()
+	runID := runIDOf(handle)
+	cleanupRunKey(t, rdb, runID)
+	key := runKeyPrefix + runID
+
+	// Without the heartbeat the entry would be down to ~500ms of TTL here.
+	time.Sleep(1500 * time.Millisecond)
+
+	ttl, err := rdb.TTL(context.Background(), key).Result()
+	require.NoError(t, err)
+	require.Greater(t, ttl, time.Second, "heartbeat must refresh the entry TTL")
+
+	payload, err := rdb.Get(context.Background(), key).Result()
+	require.NoError(t, err)
+	var persisted RunEntry
+	require.NoError(t, json.Unmarshal([]byte(payload), &persisted))
+	require.Equal(t, runID, persisted.RunID)
+	require.True(t, persisted.UpdatedAt.After(persisted.StartedAt), "heartbeat must advance updated_at")
+}
+
+// TestRunRegistryFinishWinsOverConcurrentWrites is the resurrection guard: a
+// heartbeat tick or a setState racing Finish must never re-create the key that
+// Finish deleted.
+func TestRunRegistryFinishWinsOverConcurrentWrites(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	shortenRunTimings(t, 5*time.Second, 10*time.Millisecond, time.Second)
+
+	reg := NewRunRegistry(rdb)
+	handle, _ := reg.Start(context.Background(), RunMeta{SessionID: uniqueRunSession(), OrgID: "org-1"})
+	runID := runIDOf(handle)
+	cleanupRunKey(t, rdb, runID)
+	key := runKeyPrefix + runID
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			for j := 0; j < 50; j++ {
+				handle.SetTurn(j)
+				if j%2 == 0 {
+					handle.SetState(RunStateWaitingAnswer)
+				} else {
+					handle.SetState(RunStateRunning)
+				}
+			}
+		}(i)
+	}
+	close(start)
+
+	handle.Finish()
+	wg.Wait()
+
+	require.Never(t, func() bool {
+		exists, err := rdb.Exists(context.Background(), key).Result()
+		return err == nil && exists > 0
+	}, 200*time.Millisecond, 10*time.Millisecond, "a finished run must never be resurrected in redis")
+}
+
+// TestRunRegistryListFallsBackToLocalOnRedisError pins the degraded mode: a
+// Redis outage keeps this pod's runs visible instead of blanking the list.
+func TestRunRegistryListFallsBackToLocalOnRedisError(t *testing.T) {
+	shortenRunTimings(t, 2*time.Second, time.Minute, 200*time.Millisecond)
+
+	// Nothing listens on port 1, so every command fails fast.
+	rdb := redis.NewClient(&redis.Options{
+		Addr:        "127.0.0.1:1",
+		DialTimeout: 100 * time.Millisecond,
+		MaxRetries:  -1,
+	})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	reg := NewRunRegistry(rdb)
+	handle, _ := reg.Start(context.Background(), RunMeta{SessionID: uniqueRunSession(), OrgID: "org-1"})
+	defer handle.Finish()
+
+	runs, err := reg.List(context.Background())
+	require.NoError(t, err, "a redis failure must degrade to local entries, not fail the listing")
+	require.Len(t, runs, 1)
+	require.Equal(t, runIDOf(handle), runs[0].RunID)
+	require.Equal(t, RunStateRunning, runs[0].State)
+}
+
+// TestRunRegistryListSkipsMalformedEntry covers the unparseable-value skip in
+// listRedis: one corrupt key must not hide the healthy ones.
+func TestRunRegistryListSkipsMalformedEntry(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	ctx := context.Background()
+	sessionID := uniqueRunSession()
+	validID := "test-valid-" + uuid.NewString()
+	brokenID := "test-broken-" + uuid.NewString()
+	cleanupRunKey(t, rdb, validID)
+	cleanupRunKey(t, rdb, brokenID)
+
+	now := time.Now().UTC()
+	payload, err := json.Marshal(RunEntry{
+		RunID: validID, SessionID: sessionID, OrgID: "org-1",
+		State: RunStateRunning, StateSince: now, StartedAt: now, UpdatedAt: now,
+	})
+	require.NoError(t, err)
+	require.NoError(t, rdb.Set(ctx, runKeyPrefix+validID, payload, runEntryTTL).Err())
+	require.NoError(t, rdb.Set(ctx, runKeyPrefix+brokenID, "not-json", runEntryTTL).Err())
+
+	reg := NewRunRegistry(rdb)
+	runs, err := reg.List(ctx)
+	require.NoError(t, err)
+
+	entry, found := findRunEntry(runs, validID)
+	require.True(t, found)
+	require.Equal(t, sessionID, entry.SessionID)
+	_, found = findRunEntry(runs, brokenID)
+	require.False(t, found, "a malformed entry must be skipped, not surfaced")
 }
 
 func TestRunHandleNilSafe(t *testing.T) {
@@ -134,6 +324,9 @@ func TestRunRegistryConcurrentSetTurnListCancel(t *testing.T) {
 	defer handle.Finish()
 
 	writer := make(chan struct{})
+	// Registered before the loop so a failed assertion still joins the writer
+	// instead of leaving it running past the test.
+	t.Cleanup(func() { <-writer })
 	go func() {
 		defer close(writer)
 		for i := 0; i < 200; i++ {
@@ -148,5 +341,4 @@ func TestRunRegistryConcurrentSetTurnListCancel(t *testing.T) {
 		require.Len(t, runs, 1)
 	}
 	require.Equal(t, 1, reg.CancelSession("sess-race"))
-	<-writer
 }

@@ -23,17 +23,19 @@ const (
 	RunStateCancelling          RunState = "cancelling"
 )
 
-const (
-	runKeyPrefix   = "aether:agent:run:"
-	runCancelTopic = "aether:agent:admin-cancel"
-)
+const runKeyPrefix = "aether:agent:run:"
 
 // Vars so tests can shorten them; production values are deliberately generous
 // against a GC pause or a slow heartbeat.
 var (
 	runEntryTTL       = 90 * time.Second
 	runHeartbeatEvery = 20 * time.Second
-	runRedisTimeout   = time.Second
+	// runRedisTimeout bounds each best-effort Redis write. Those writes are
+	// synchronous on purpose: the persisted view must be current before the
+	// caller moves on (a state transition, a deferred Finish), so a degraded
+	// Redis can add up to this much latency per transition. That is a bounded
+	// and deliberate trade-off, not an oversight.
+	runRedisTimeout = time.Second
 )
 
 // RunEntry is the registry view of one live turn. It carries identifiers and
@@ -78,6 +80,21 @@ type localRun struct {
 	// a no-op without consuming the one-shot Finish.
 	finishOnce      sync.Once
 	cancelRequested atomic.Bool
+
+	// writeMu serializes this run's Redis writes so a heartbeat tick, a state
+	// transition and finish() can never interleave. closed is set under
+	// writeMu by finish() and turns every later write into a no-op, so a write
+	// that captured its snapshot before the run finished cannot resurrect the
+	// key after it was deleted. lastWritten is the newest UpdatedAt this pod
+	// successfully stored, so a slow writer holding an older snapshot cannot
+	// regress what other pods read.
+	writeMu     sync.Mutex
+	closed      bool
+	lastWritten time.Time
+
+	// heartbeatDone is closed when the heartbeat goroutine returns, so finish()
+	// can prove no heartbeat write is still in flight before it deletes the key.
+	heartbeatDone chan struct{}
 }
 
 func (r *localRun) snapshot() RunEntry {
@@ -158,13 +175,14 @@ func (r *RunRegistry) Start(parent context.Context, meta RunMeta) (*RunHandle, c
 			PodID:      r.podID,
 			MaxTurns:   meta.MaxTurns,
 		},
-		cancel: cancel,
-		done:   make(chan struct{}),
+		cancel:        cancel,
+		done:          make(chan struct{}),
+		heartbeatDone: make(chan struct{}),
 	}
 	r.mu.Lock()
 	r.runs[run.runID] = run
 	r.mu.Unlock()
-	r.persist(run.snapshot())
+	r.persist(run, run.snapshot())
 	go r.heartbeat(ctx, run)
 	return &RunHandle{reg: r, run: run, ctx: ctx}, ctx
 }
@@ -181,7 +199,7 @@ func (r *RunRegistry) setState(run *localRun, state RunState) {
 	run.entry.UpdatedAt = now
 	entry := run.entry
 	run.mu.Unlock()
-	r.persist(entry)
+	r.persist(run, entry)
 }
 
 func (r *RunRegistry) setTurn(run *localRun, turn int) {
@@ -190,16 +208,30 @@ func (r *RunRegistry) setTurn(run *localRun, turn int) {
 	run.entry.UpdatedAt = time.Now().UTC()
 	entry := run.entry
 	run.mu.Unlock()
-	r.persist(entry)
+	r.persist(run, entry)
 }
 
 func (r *RunRegistry) finish(run *localRun) {
 	run.finishOnce.Do(func() {
 		close(run.done)
 		run.cancel()
+
+		// Wait out a heartbeat tick that is already writing, so no heartbeat
+		// write can land after the delete below.
+		<-run.heartbeatDone
+
+		// Close the run under its write lock: a persist already holding the
+		// lock finishes first and is then deleted here, while a persist that
+		// arrives afterwards sees closed and skips, so the key stays deleted
+		// instead of being resurrected for a full runEntryTTL.
+		run.writeMu.Lock()
+		defer run.writeMu.Unlock()
+		run.closed = true
+
 		r.mu.Lock()
 		delete(r.runs, run.runID)
 		r.mu.Unlock()
+
 		if r.rdb != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), runRedisTimeout)
 			defer cancel()
@@ -211,6 +243,7 @@ func (r *RunRegistry) finish(run *localRun) {
 }
 
 func (r *RunRegistry) heartbeat(ctx context.Context, run *localRun) {
+	defer close(run.heartbeatDone)
 	if r.rdb == nil {
 		return
 	}
@@ -227,12 +260,12 @@ func (r *RunRegistry) heartbeat(ctx context.Context, run *localRun) {
 			run.entry.UpdatedAt = time.Now().UTC()
 			entry := run.entry
 			run.mu.Unlock()
-			r.persist(entry)
+			r.persist(run, entry)
 		}
 	}
 }
 
-func (r *RunRegistry) persist(entry RunEntry) {
+func (r *RunRegistry) persist(run *localRun, entry RunEntry) {
 	if r.rdb == nil {
 		return
 	}
@@ -241,11 +274,28 @@ func (r *RunRegistry) persist(entry RunEntry) {
 		slog.Warn("agent runs: marshal entry", "run_id", entry.RunID, "error", err)
 		return
 	}
+
+	run.writeMu.Lock()
+	defer run.writeMu.Unlock()
+	if run.closed {
+		// finish() already deleted the key; a write from an in-flight heartbeat
+		// tick or a concurrent setState/setTurn would bring a finished run back
+		// for every pod until the TTL expires.
+		return
+	}
+	if entry.UpdatedAt.Before(run.lastWritten) {
+		// A concurrent writer holding an older snapshot (heartbeat tick racing a
+		// state transition) must not overwrite a newer state with a stale one.
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), runRedisTimeout)
 	defer cancel()
 	if err := r.rdb.Set(ctx, runKeyPrefix+entry.RunID, payload, runEntryTTL).Err(); err != nil {
 		slog.Warn("agent runs: persist entry", "run_id", entry.RunID, "error", err)
+		return
 	}
+	run.lastWritten = entry.UpdatedAt
 }
 
 // SetSessionState updates every local run of a session.
@@ -283,15 +333,21 @@ func (r *RunRegistry) localRuns(sessionID string) []*localRun {
 }
 
 // List returns every live run known to this process or to Redis.
+//
+// A Redis failure degrades the list to the runs owned by this pod (logged as a
+// warning) instead of returning nothing: an outage must not blank an admin view
+// that already has correct local snapshots. The degraded list can therefore
+// under-report runs owned by other pods; it never fabricates state.
 func (r *RunRegistry) List(ctx context.Context) ([]RunEntry, error) {
 	byID := make(map[string]RunEntry)
 	if r.rdb != nil {
 		remote, err := r.listRedis(ctx)
 		if err != nil {
-			return nil, err
-		}
-		for _, entry := range remote {
-			byID[entry.RunID] = entry
+			slog.Warn("agent runs: list remote entries, serving this pod's runs only", "error", err)
+		} else {
+			for _, entry := range remote {
+				byID[entry.RunID] = entry
+			}
 		}
 	}
 	// Local snapshots are authoritative for state, so a just-updated run never
@@ -316,6 +372,8 @@ func (r *RunRegistry) List(ctx context.Context) ([]RunEntry, error) {
 	return entries, nil
 }
 
+// listRedis scans the whole run keyspace. Entries that are not readable JSON
+// are skipped: a foreign or corrupted key must never fail the listing.
 func (r *RunRegistry) listRedis(ctx context.Context) ([]RunEntry, error) {
 	var cursor uint64
 	var entries []RunEntry
