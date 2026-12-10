@@ -417,6 +417,70 @@ func TestRunRegistryListSkipsMalformedEntry(t *testing.T) {
 	require.False(t, found, "a malformed entry must be skipped, not surfaced")
 }
 
+// TestRunRegistryConsumeCancelIntentCarriesReasonAndDropsStaleStop pins the
+// durable-stop payload contract: the stored reason reaches the cancel callback
+// instead of a hardcoded one, and an intent requested before the run started
+// (Start's DEL losing the race with the stop's SET) is dropped instead of
+// cancelling a turn the admin never targeted. Payloads with no usable timestamp
+// stay applicable and fall back to the admin reason.
+func TestRunRegistryConsumeCancelIntentCarriesReasonAndDropsStaleStop(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	sessionID := uniqueRunSession()
+	cleanupCancelIntentKey(t, rdb, sessionID)
+
+	reg := NewRunRegistry(rdb)
+	var reasons []string
+	reg.onCancelIntent = func(_ string, reason string) bool {
+		reasons = append(reasons, reason)
+		return true
+	}
+	startedAt := time.Now().UTC()
+	key := runCancelIntentPrefix + sessionID
+
+	write := func(req runCancelRequest) {
+		t.Helper()
+		payload, err := json.Marshal(req)
+		require.NoError(t, err)
+		require.NoError(t, rdb.Set(context.Background(), key, payload, runCancelIntentTTL).Err())
+	}
+	intentExists := func() bool {
+		t.Helper()
+		n, err := rdb.Exists(context.Background(), key).Result()
+		require.NoError(t, err)
+		return n > 0
+	}
+
+	require.False(t, reg.consumeCancelIntent(sessionID, startedAt), "no intent means nothing to consume")
+
+	// Requested before Start: the intent belongs to the previous turn.
+	write(runCancelRequest{
+		SessionID: sessionID, Reason: "stopped_by_admin",
+		RequestedAt: startedAt.Add(-time.Second),
+	})
+	require.False(t, reg.consumeCancelIntent(sessionID, startedAt))
+	require.Empty(t, reasons, "a pre-start intent must not cancel the new turn")
+	require.False(t, intentExists(), "a stale intent must be dropped")
+
+	// Requested after Start: applies, and the stored reason reaches the engine.
+	write(runCancelRequest{
+		SessionID: sessionID, Reason: "stopped_by_user",
+		RequestedAt: startedAt.Add(time.Second),
+	})
+	require.True(t, reg.consumeCancelIntent(sessionID, startedAt))
+	require.Equal(t, []string{"stopped_by_user"}, reasons)
+	require.False(t, intentExists(), "a delivered intent must be consumed")
+
+	// A corrupt payload has no timestamp: it stays applicable with the default.
+	require.NoError(t, rdb.Set(context.Background(), key, "not-json", runCancelIntentTTL).Err())
+	require.True(t, reg.consumeCancelIntent(sessionID, startedAt))
+	require.Equal(t, []string{"stopped_by_user", "stopped_by_admin"}, reasons)
+
+	// A zero timestamp (older payload shape) is applicable too.
+	write(runCancelRequest{SessionID: sessionID})
+	require.True(t, reg.consumeCancelIntent(sessionID, startedAt))
+	require.Equal(t, []string{"stopped_by_user", "stopped_by_admin", "stopped_by_admin"}, reasons)
+}
+
 func TestRunHandleNilSafe(t *testing.T) {
 	var handle *RunHandle
 	require.NotPanics(t, func() {

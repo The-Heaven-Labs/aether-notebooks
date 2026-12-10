@@ -286,6 +286,9 @@ func (s *Server) handleAdminStopAgentRun(w http.ResponseWriter, r *http.Request)
 
 	entries, err := s.agentEngine.ListRuns(r.Context())
 	if err != nil {
+		// Defensive only: ListRuns degrades to this pod's runs on a Redis
+		// failure and never returns an error today. Kept so the handler cannot
+		// silently ignore one if that contract ever changes.
 		writeError(w, http.StatusInternalServerError, "failed to list runs")
 		return
 	}
@@ -296,21 +299,23 @@ func (s *Server) handleAdminStopAgentRun(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	cancelled, err := s.agentEngine.StopSessionRun(r.Context(), sessionID, claims.UserID)
-	if err != nil {
-		// The stop could not be persisted, so it may never reach the replica
-		// holding the run: reporting success would be a lie.
-		writeError(w, http.StatusServiceUnavailable, "could not deliver stop")
-		return
-	}
+	cancelled, stopErr := s.agentEngine.StopSessionRun(r.Context(), sessionID, claims.UserID)
 
-	state := "not_running"
-	if active > 0 {
-		state = "cancelling"
+	// A stop this pod applied is auditable even when the durable write failed:
+	// the run is stopping and its clients were told, so the audit row must not
+	// depend on the delivery outcome. The response state follows the same rule.
+	state, stopped := adminStopOutcome(cancelled, stopErr == nil, active)
+	if stopped {
 		s.audit.Log(r.Context(), audit.Entry{
 			OrgID: orgID, UserID: claims.UserID,
 			Action: "agent_run.admin_stop", ResourceType: "agent_session", ResourceID: sessionID,
 		})
+	}
+	if stopErr != nil {
+		// The stop could not be persisted, so it may never reach the replica
+		// holding the run: reporting success would be a lie.
+		writeError(w, http.StatusServiceUnavailable, "could not deliver stop")
+		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -318,4 +323,16 @@ func (s *Server) handleAdminStopAgentRun(w http.ResponseWriter, r *http.Request)
 		"state":          state,
 		"runs_cancelled": cancelled,
 	})
+}
+
+// adminStopOutcome decides what a stop reports and whether it must be audited.
+// active is the pre-stop count of listed runs for the session and delivered
+// says whether the durable write and broadcast succeeded. A cancel this pod
+// applied counts even when delivery failed — the turn is stopping locally — so
+// a degraded Redis cannot hide an applied stop from the audit log.
+func adminStopOutcome(cancelled int, delivered bool, active int) (state string, audit bool) {
+	if cancelled > 0 || (delivered && active > 0) {
+		return "cancelling", true
+	}
+	return "not_running", false
 }

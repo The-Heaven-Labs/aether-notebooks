@@ -134,12 +134,53 @@ func TestAdminAgentRunsStopAuditsAndReportsState(t *testing.T) {
 	require.Equal(t, f.sessionID, body["session_id"])
 	require.Equal(t, "cancelling", body["state"])
 
-	var action, resourceID string
+	var action, resourceID, auditOrgID, auditUserID string
 	require.NoError(t, f.srv.DB().Pool.QueryRow(context.Background(),
-		`SELECT action, resource_id FROM audit_logs WHERE resource_id = $1 ORDER BY created_at DESC LIMIT 1`,
-		f.sessionID).Scan(&action, &resourceID))
+		`SELECT action, resource_id, org_id, user_id FROM audit_logs WHERE resource_id = $1 ORDER BY created_at DESC LIMIT 1`,
+		f.sessionID).Scan(&action, &resourceID, &auditOrgID, &auditUserID))
 	require.Equal(t, "agent_run.admin_stop", action)
 	require.Equal(t, f.sessionID, resourceID)
+	require.Equal(t, f.orgID, auditOrgID, "the audit row must carry the session's org")
+	require.Equal(t, f.userID, auditUserID, "the audit row must blame the acting admin")
+}
+
+// TestAdminAgentRunsStopLeavesSessionEndedAtUntouched pins that a stop stops
+// the turn, not the session: the session stays resumable, so ended_at must not
+// move.
+func TestAdminAgentRunsStopLeavesSessionEndedAtUntouched(t *testing.T) {
+	f := setupRunsFixture(t)
+	endedAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	_, err := f.srv.DB().Pool.Exec(context.Background(),
+		`UPDATE agent_sessions SET ended_at = $2 WHERE id = $1`, f.sessionID, endedAt)
+	require.NoError(t, err)
+
+	rec, body := doRunsRequest(t, f.srv, "POST", "/api/v1/admin/agent-runs/"+f.sessionID+"/stop", f.token)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "cancelling", body["state"])
+
+	var got *time.Time
+	require.NoError(t, f.srv.DB().Pool.QueryRow(context.Background(),
+		`SELECT ended_at FROM agent_sessions WHERE id = $1`, f.sessionID).Scan(&got))
+	require.NotNil(t, got)
+	require.True(t, endedAt.Equal(*got), "a stop must not end the session (ended_at moved to %s)", got)
+}
+
+// TestAdminAgentRunsStopAllowsPlatformAdminAcrossOrgs covers the instance-wide
+// side of the stop guard: a platform admin may stop a session belonging to an
+// org their token is not scoped to.
+func TestAdminAgentRunsStopAllowsPlatformAdminAcrossOrgs(t *testing.T) {
+	f := setupRunsFixture(t)
+
+	req := httptest.NewRequest("POST", "/api/v1/admin/agent-runs/"+f.sessionID+"/stop", nil)
+	withPlatformAdminClaims(req)
+	rec := httptest.NewRecorder()
+	f.srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Equal(t, f.sessionID, body["session_id"])
+	require.Equal(t, "cancelling", body["state"])
 }
 
 func TestAdminAgentRunsStopWithoutActiveRun(t *testing.T) {

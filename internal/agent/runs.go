@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -159,11 +160,12 @@ type RunRegistry struct {
 	rdb   *redis.Client
 	podID string
 
-	// onCancelIntent applies a durable admin stop to this pod's runs. It is
-	// wired to the engine's cancel path, so a stop whose broadcast was lost is
-	// still applied by the heartbeat. A nil handler (a bare registry in tests)
-	// never cancels anything.
-	onCancelIntent func(sessionID string) bool
+	// onCancelIntent applies a durable admin stop to this pod's runs. The reason
+	// comes from the stored intent, so the stream event attached clients render
+	// says why the turn stopped. It is wired to the engine's cancel path, so a
+	// stop whose broadcast was lost is still applied by the heartbeat. A nil
+	// handler (a bare registry in tests) never cancels anything.
+	onCancelIntent func(sessionID, reason string) bool
 
 	mu   sync.RWMutex
 	runs map[string]*localRun
@@ -303,7 +305,7 @@ func (r *RunRegistry) heartbeat(run *localRun) {
 			// The durable stop is applied here, not only in the pub/sub loop: a
 			// broadcast that lands while this pod is reconnecting is lost, and
 			// the turn would keep running until the client gave up on it.
-			r.consumeCancelIntent(run.sessionID)
+			r.consumeCancelIntent(run.sessionID, run.snapshot().StartedAt)
 			run.mu.Lock()
 			run.entry.UpdatedAt = time.Now().UTC()
 			entry := run.entry
@@ -365,21 +367,45 @@ func (r *RunRegistry) clearCancelIntent(sessionID string) {
 // engine's handler actually transitioned a run: an intent this pod cannot act
 // on (the run lives on another replica, or already finished) is left readable
 // for the pod that owns it, until runCancelIntentTTL expires.
-func (r *RunRegistry) consumeCancelIntent(sessionID string) bool {
+//
+// startedAt is this run's start time. An intent requested before it belongs to
+// a previous turn — StopSessionRun's SET can land after Start's DEL — and is
+// dropped instead of cancelling a turn the admin never targeted. A payload
+// with no (or an unparseable) timestamp carries no such evidence, so it stays
+// applicable.
+func (r *RunRegistry) consumeCancelIntent(sessionID string, startedAt time.Time) bool {
 	if r.rdb == nil || r.onCancelIntent == nil || sessionID == "" {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), runRedisTimeout)
 	defer cancel()
-	pending, err := r.rdb.Exists(ctx, runCancelIntentPrefix+sessionID).Result()
+	raw, err := r.rdb.Get(ctx, runCancelIntentPrefix+sessionID).Result()
+	if errors.Is(err, redis.Nil) {
+		return false
+	}
 	if err != nil {
 		slog.Warn("agent runs: read cancel intent", "session_id", sessionID, "error", err)
 		return false
 	}
-	if pending == 0 {
-		return false
+
+	// The reason travels with the intent so a stop recovered from the key
+	// reports the same cause as one delivered by the broadcast; an empty or
+	// corrupt payload falls back to the admin default.
+	reason := "stopped_by_admin"
+	var req runCancelRequest
+	if err := json.Unmarshal([]byte(raw), &req); err == nil {
+		if req.Reason != "" {
+			reason = req.Reason
+		}
+		if !req.RequestedAt.IsZero() && req.RequestedAt.Before(startedAt) {
+			// Stale intent from a turn that has already ended. Dropping it keeps
+			// the same guarantee Start's delete intends.
+			r.clearCancelIntent(sessionID)
+			return false
+		}
 	}
-	if !r.onCancelIntent(sessionID) {
+
+	if !r.onCancelIntent(sessionID, reason) {
 		return false
 	}
 	r.clearCancelIntent(sessionID)
@@ -393,8 +419,8 @@ func (e *Engine) wireRunCancelIntent() {
 	if e.runs == nil {
 		return
 	}
-	e.runs.onCancelIntent = func(sessionID string) bool {
-		return e.CancelSessionRuns(sessionID, "stopped_by_admin") > 0
+	e.runs.onCancelIntent = func(sessionID, reason string) bool {
+		return e.CancelSessionRuns(sessionID, reason) > 0
 	}
 }
 
@@ -556,6 +582,14 @@ func (e *Engine) CancelSessionRuns(sessionID, reason string) int {
 func (e *Engine) StopSessionRun(ctx context.Context, sessionID, requestedBy string) (int, error) {
 	var persistErr error
 	if e.rdb != nil {
+		// The request context dies with the client, but the stop must not: a
+		// browser that hangs up mid-request would otherwise fail the durable
+		// write and turn an applied stop into a 503. Both writes are bounded by
+		// runRedisTimeout like every other registry write, so a Redis that
+		// accepts the connection and then stalls cannot hang the handler either.
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runRedisTimeout)
+		defer cancel()
+
 		payload, err := json.Marshal(runCancelRequest{
 			SessionID: sessionID, Reason: "stopped_by_admin",
 			RequestedBy: requestedBy, RequestedAt: time.Now().UTC(),
@@ -563,13 +597,13 @@ func (e *Engine) StopSessionRun(ctx context.Context, sessionID, requestedBy stri
 		if err != nil {
 			return 0, err
 		}
-		if err := e.rdb.Set(ctx, runCancelIntentPrefix+sessionID, payload, runCancelIntentTTL).Err(); err != nil {
+		if err := e.rdb.Set(writeCtx, runCancelIntentPrefix+sessionID, payload, runCancelIntentTTL).Err(); err != nil {
 			persistErr = err
 			slog.Warn("agent runs: persist admin cancel intent", "session_id", sessionID, "error", err)
 		} else {
 			slog.Info("agent runs: admin stop requested",
 				"session_id", sessionID, "requested_by", requestedBy)
-			if err := e.rdb.Publish(ctx, runCancelTopic, payload).Err(); err != nil {
+			if err := e.rdb.Publish(writeCtx, runCancelTopic, payload).Err(); err != nil {
 				slog.Warn("agent runs: publish admin cancel", "session_id", sessionID, "error", err)
 			}
 		}

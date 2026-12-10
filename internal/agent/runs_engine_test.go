@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -132,6 +134,91 @@ func TestEngineStopSessionRunCancelsLocallyWhenPublishFails(t *testing.T) {
 	default:
 		t.Fatal("expected a local cancelled event even when the broadcast fails")
 	}
+}
+
+// TestEngineStopSessionRunBoundsRedisWrites pins the stop path to the same
+// per-write budget as the rest of the registry: a Redis that accepts the
+// connection and then never answers must not hold the HTTP handler for the
+// driver's read timeout, and a stalled write must not swallow the local cancel.
+func TestEngineStopSessionRunBoundsRedisWrites(t *testing.T) {
+	shortenRunTimings(t, time.Minute, time.Minute, 150*time.Millisecond)
+
+	// Accept connections and hold them without ever replying, so every command
+	// waits for its own deadline.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	var (
+		connMu sync.Mutex
+		conns  []net.Conn
+	)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			connMu.Lock()
+			conns = append(conns, conn)
+			connMu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		connMu.Lock()
+		defer connMu.Unlock()
+		for _, conn := range conns {
+			_ = conn.Close()
+		}
+	})
+
+	// ContextTimeoutEnabled matches the production client (cache.New sets it):
+	// without it the driver would ignore the command deadline and wait out
+	// ReadTimeout instead, which is the behaviour this test rules out.
+	rdb := redis.NewClient(&redis.Options{
+		Addr:                  listener.Addr().String(),
+		DialTimeout:           time.Second,
+		ReadTimeout:           30 * time.Second,
+		MaxRetries:            -1,
+		ContextTimeoutEnabled: true,
+	})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	engine := &Engine{rdb: rdb, runs: NewRunRegistry(rdb)}
+	sessionID := uniqueRunSession()
+	handle, runCtx := engine.runs.Start(context.Background(), RunMeta{SessionID: sessionID, OrgID: "org-1"})
+	defer handle.Finish()
+
+	start := time.Now()
+	cancelled, stopErr := engine.StopSessionRun(context.Background(), sessionID, "tester")
+	elapsed := time.Since(start)
+
+	require.Error(t, stopErr, "an unanswered write must surface as a delivery failure")
+	require.Equal(t, 1, cancelled, "the local cancel still applies")
+	require.ErrorIs(t, runCtx.Err(), context.Canceled)
+	require.Less(t, elapsed, 2*time.Second,
+		"the stop must be bounded by runRedisTimeout, not the driver's read timeout (took %s)", elapsed)
+}
+
+// TestEngineStopSessionRunPersistsThroughCancelledCallerContext pins
+// context.WithoutCancel on the stop path: a client hanging up mid-request must
+// not fail an otherwise deliverable stop and turn it into a 503.
+func TestEngineStopSessionRunPersistsThroughCancelledCallerContext(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	sessionID := uniqueRunSession()
+	cleanupCancelIntentKey(t, rdb, sessionID)
+	engine := &Engine{rdb: rdb, runs: NewRunRegistry(rdb)}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	cancelled, err := engine.StopSessionRun(ctx, sessionID, "tester")
+	require.NoError(t, err, "the caller's cancellation must not fail the durable write")
+	require.Zero(t, cancelled, "this registry holds no run")
+
+	exists, err := rdb.Exists(context.Background(), runCancelIntentPrefix+sessionID).Result()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), exists,
+		"the intent must be persisted despite the cancelled request context")
 }
 
 // goroutineDump returns every goroutine stack, used to prove a stopped loop
