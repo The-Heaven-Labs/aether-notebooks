@@ -125,3 +125,179 @@ func TestAdminAgentRunsListIsOrgScoped(t *testing.T) {
 	require.True(t, seen[f.sessionID], "platform admin must see the first org's run")
 	require.True(t, seen[otherSession], "platform admin must see the second org's run")
 }
+
+func TestAdminAgentRunsStopAuditsAndReportsState(t *testing.T) {
+	f := setupRunsFixture(t)
+
+	rec, body := doRunsRequest(t, f.srv, "POST", "/api/v1/admin/agent-runs/"+f.sessionID+"/stop", f.token)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, f.sessionID, body["session_id"])
+	require.Equal(t, "cancelling", body["state"])
+
+	var action, resourceID string
+	require.NoError(t, f.srv.DB().Pool.QueryRow(context.Background(),
+		`SELECT action, resource_id FROM audit_logs WHERE resource_id = $1 ORDER BY created_at DESC LIMIT 1`,
+		f.sessionID).Scan(&action, &resourceID))
+	require.Equal(t, "agent_run.admin_stop", action)
+	require.Equal(t, f.sessionID, resourceID)
+}
+
+func TestAdminAgentRunsStopWithoutActiveRun(t *testing.T) {
+	f := setupRunsFixture(t)
+	f.handle.Finish()
+
+	rec, body := doRunsRequest(t, f.srv, "POST", "/api/v1/admin/agent-runs/"+f.sessionID+"/stop", f.token)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "not_running", body["state"])
+}
+
+func TestAdminAgentRunsStopRejectsNonAdminsAndForeignOrgs(t *testing.T) {
+	f := setupRunsFixture(t)
+
+	viewerID := insertUser(t, f.srv, fmt.Sprintf("runs-viewer-%d@example.com", time.Now().UnixNano()), "Viewer")
+	addOrgMember(t, f.srv, f.orgID, viewerID, "non-admin")
+	viewerToken := issueToken(t, viewerID, f.orgID, "non-admin")
+	rec, _ := doRunsRequest(t, f.srv, "POST", "/api/v1/admin/agent-runs/"+f.sessionID+"/stop", viewerToken)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+
+	otherToken := registerAndGetToken(t, f.srv, fmt.Sprintf("runs-outsider-%d@example.com", time.Now().UnixNano()), "Outsider Org")
+	rec, _ = doRunsRequest(t, f.srv, "POST", "/api/v1/admin/agent-runs/"+f.sessionID+"/stop", otherToken)
+	require.Equal(t, http.StatusNotFound, rec.Code, "foreign-org sessions must not leak existence")
+}
+
+// TestAdminAgentRunsStopPersistsDurableIntent pins the carry-over fix: the
+// broadcast alone is fire-and-forget, so a stop must leave an intent key that
+// the owning replica's heartbeat can recover.
+func TestAdminAgentRunsStopPersistsDurableIntent(t *testing.T) {
+	f := setupRunsFixture(t)
+	rdb := setupTestCache(t).Client()
+	key := "aether:agent:run-cancel:" + f.sessionID
+	require.NoError(t, rdb.Del(context.Background(), key).Err())
+	t.Cleanup(func() { _ = rdb.Del(context.Background(), key).Err() })
+
+	rec, body := doRunsRequest(t, f.srv, "POST", "/api/v1/admin/agent-runs/"+f.sessionID+"/stop", f.token)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "cancelling", body["state"])
+
+	exists, err := rdb.Exists(context.Background(), key).Result()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), exists, "the stop must survive a lost broadcast")
+}
+
+func TestAdminAgentRunsListRejectsUnauthenticated(t *testing.T) {
+	f := setupRunsFixture(t)
+
+	req := httptest.NewRequest("GET", "/api/v1/admin/agent-runs", nil)
+	rec := httptest.NewRecorder()
+	f.srv.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+func TestAdminAgentRunsListRejectsNonAdmins(t *testing.T) {
+	f := setupRunsFixture(t)
+
+	viewerID := insertUser(t, f.srv, fmt.Sprintf("runs-list-viewer-%d@example.com", time.Now().UnixNano()), "Viewer")
+	addOrgMember(t, f.srv, f.orgID, viewerID, "non-admin")
+	viewerToken := issueToken(t, viewerID, f.orgID, "non-admin")
+
+	rec, _ := doRunsRequest(t, f.srv, "GET", "/api/v1/admin/agent-runs", viewerToken)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+}
+
+// TestAdminAgentRunsListRejectsOrgAdminWithoutOrgClaim covers the fall-through
+// that used to turn an empty org claim into an instance-wide listing.
+func TestAdminAgentRunsListRejectsOrgAdminWithoutOrgClaim(t *testing.T) {
+	f := setupRunsFixture(t)
+
+	rec, _ := doRunsRequest(t, f.srv, "GET", "/api/v1/admin/agent-runs", issueToken(t, f.userID, "", "admin"))
+	require.Equal(t, http.StatusForbidden, rec.Code,
+		"an admin without an org claim must never see the instance-wide view")
+}
+
+func TestAdminAgentRunsListValidatesFilters(t *testing.T) {
+	f := setupRunsFixture(t)
+
+	for _, path := range []string{
+		"/api/v1/admin/agent-runs?org_id=not-a-uuid",
+		"/api/v1/admin/agent-runs?agent_id=not-a-uuid",
+		"/api/v1/admin/agent-runs?state=exploded",
+	} {
+		req := httptest.NewRequest("GET", path, nil)
+		withPlatformAdminClaims(req)
+		rec := httptest.NewRecorder()
+		f.srv.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code, "malformed filter in %q must be rejected", path)
+	}
+}
+
+func TestAdminAgentRunsListAppliesStateAndAgentFilters(t *testing.T) {
+	f := setupRunsFixture(t)
+	foreign := uuid.NewString()
+
+	platformRuns := func(path string) map[string]bool {
+		t.Helper()
+		req := httptest.NewRequest("GET", path, nil)
+		withPlatformAdminClaims(req)
+		rec := httptest.NewRecorder()
+		f.srv.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, path)
+		var body struct {
+			Runs []map[string]any `json:"runs"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		seen := map[string]bool{}
+		for _, row := range body.Runs {
+			seen[row["session_id"].(string)] = true
+		}
+		return seen
+	}
+
+	require.True(t, platformRuns("/api/v1/admin/agent-runs?state=running")[f.sessionID],
+		"the fixture's run is running")
+	require.False(t, platformRuns("/api/v1/admin/agent-runs?state=cancelling")[f.sessionID],
+		"a cancelling filter must not match a running run")
+	require.True(t, platformRuns("/api/v1/admin/agent-runs?agent_id=" + f.agentID)[f.sessionID])
+	require.False(t, platformRuns("/api/v1/admin/agent-runs?agent_id=" + foreign)[f.sessionID])
+	require.True(t, platformRuns("/api/v1/admin/agent-runs?org_id=" + f.orgID)[f.sessionID],
+		"a platform admin may narrow to one org")
+	require.False(t, platformRuns("/api/v1/admin/agent-runs?org_id=" + foreign)[f.sessionID])
+	require.True(t, platformRuns("/api/v1/admin/agent-runs")[f.sessionID],
+		"a platform admin without ?org_id sees every org")
+}
+
+// TestAdminAgentRunsListReportsEnrichmentValues asserts the enriched values
+// themselves (counts, token totals, activity timestamp), not just key presence.
+func TestAdminAgentRunsListReportsEnrichmentValues(t *testing.T) {
+	f := setupRunsFixture(t)
+	_, err := f.srv.DB().Pool.Exec(context.Background(), `
+		UPDATE agent_sessions SET total_input = 321, total_output = 45, total_model_calls = 2
+		WHERE id = $1`, f.sessionID)
+	require.NoError(t, err)
+
+	rec, body := doRunsRequest(t, f.srv, "GET", "/api/v1/admin/agent-runs", f.token)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var row map[string]any
+	for _, raw := range body["runs"].([]any) {
+		candidate := raw.(map[string]any)
+		if candidate["session_id"] == f.sessionID {
+			row = candidate
+			break
+		}
+	}
+	require.NotNil(t, row, "the fixture's live run must be listed")
+
+	require.Equal(t, "Churn investigation", row["session_title"])
+	require.Equal(t, float64(1), row["message_count"], "the seeded message must be counted")
+	tokens, ok := row["tokens"].(map[string]any)
+	require.True(t, ok, "tokens must be an object, got %T", row["tokens"])
+	require.Equal(t, float64(321), tokens["input"])
+	require.Equal(t, float64(45), tokens["output"])
+	require.Equal(t, float64(2), row["model_calls"])
+
+	lastActivity, ok := row["last_activity_at"].(string)
+	require.True(t, ok, "last_activity_at must be a timestamp string, got %T", row["last_activity_at"])
+	parsed, err := time.Parse(time.RFC3339Nano, lastActivity)
+	require.NoError(t, err)
+	require.WithinDuration(t, time.Now(), parsed, 10*time.Minute)
+}

@@ -2,11 +2,15 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sort"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/the-heaven-labs/aether/internal/agent"
+	"github.com/the-heaven-labs/aether/internal/audit"
 )
 
 const agentRunListLimit = 500
@@ -32,25 +36,40 @@ type agentRunEnrichment struct {
 }
 
 // @Summary List live agent runs
-// @Description Admin-only live view of running agent turns. Returns identifiers, counts and token totals; never message content.
+// @Description Org admins see their own org's live turns; platform admins see the whole instance and may narrow it with org_id. Returns identifiers, counts and token totals; never message content.
 // @Tags admin
 // @Produce json
 // @Param org_id query string false "Filter to one org (platform admins only)"
-// @Param state query string false "Filter by run state"
+// @Param state query string false "Filter by run state (running, waiting_confirmation, waiting_answer, cancelling)"
 // @Param agent_id query string false "Filter by agent ID"
 // @Success 200 {object} map[string]any
+// @Failure 400 {object} map[string]string
 // @Failure 403 {object} map[string]string
 // @Failure 500 {object} map[string]string
 // @Security BearerAuth
 // @Router /admin/agent-runs [get]
 func (s *Server) handleAdminListAgentRuns(w http.ResponseWriter, r *http.Request) {
+	// The auth middleware and RequireOrgOrPlatformAdmin already guarantee claims.
 	claims := ClaimsFromContext(r.Context())
-	if claims == nil {
-		writeError(w, http.StatusUnauthorized, "not authenticated")
-		return
-	}
 	if s.agentEngine == nil {
 		writeError(w, http.StatusInternalServerError, "agent engine not configured")
+		return
+	}
+
+	orgFilter, agentFilter, stateFilter, ok := parseAgentRunFilters(w, r)
+	if !ok {
+		return
+	}
+
+	// Org admins are hard-scoped to their token's org; an org admin without an
+	// org claim cannot be scoped at all, and an instance-wide view is
+	// platform-admin only.
+	scopeOrg := claims.OrgID
+	if claims.IsPlatformAdmin {
+		// Platform admins may narrow the instance-wide view with ?org_id=.
+		scopeOrg = orgFilter
+	} else if claims.OrgID == "" {
+		writeError(w, http.StatusForbidden, "org context required")
 		return
 	}
 
@@ -59,15 +78,6 @@ func (s *Server) handleAdminListAgentRuns(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "failed to list runs")
 		return
 	}
-
-	// Org admins are hard-scoped to their token's org. Platform admins may
-	// narrow the instance-wide view with ?org_id=.
-	scopeOrg := claims.OrgID
-	if claims.IsPlatformAdmin {
-		scopeOrg = r.URL.Query().Get("org_id")
-	}
-	stateFilter := r.URL.Query().Get("state")
-	agentFilter := r.URL.Query().Get("agent_id")
 
 	filtered := make([]agent.RunEntry, 0, len(entries))
 	for _, entry := range entries {
@@ -82,8 +92,13 @@ func (s *Server) handleAdminListAgentRuns(w http.ResponseWriter, r *http.Request
 		}
 		filtered = append(filtered, entry)
 	}
+	// Newest first, with the run ID as a tie-break: the same order RunRegistry.List
+	// returns, so truncating at agentRunListLimit is deterministic.
 	sort.Slice(filtered, func(i, j int) bool {
-		return filtered[i].StartedAt.After(filtered[j].StartedAt)
+		if !filtered[i].StartedAt.Equal(filtered[j].StartedAt) {
+			return filtered[i].StartedAt.After(filtered[j].StartedAt)
+		}
+		return filtered[i].RunID < filtered[j].RunID
 	})
 	if len(filtered) > agentRunListLimit {
 		filtered = filtered[:agentRunListLimit]
@@ -142,6 +157,47 @@ func (s *Server) handleAdminListAgentRuns(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"generated_at": now, "runs": runs})
 }
 
+// parseAgentRunFilters validates the listing's query params before they reach
+// SQL: a malformed uuid used to reach Postgres and surface as a 500, and an
+// unknown state silently matched nothing. Ids are normalised to canonical uuid
+// form so they compare against the canonical ids the registry stores.
+func parseAgentRunFilters(w http.ResponseWriter, r *http.Request) (orgID, agentID, state string, ok bool) {
+	query := r.URL.Query()
+	if raw := query.Get("org_id"); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid org_id")
+			return "", "", "", false
+		}
+		orgID = parsed.String()
+	}
+	if raw := query.Get("agent_id"); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid agent_id")
+			return "", "", "", false
+		}
+		agentID = parsed.String()
+	}
+	state = query.Get("state")
+	if state != "" && !isKnownRunState(state) {
+		writeError(w, http.StatusBadRequest, "invalid state")
+		return "", "", "", false
+	}
+	return orgID, agentID, state, true
+}
+
+// isKnownRunState reports whether raw names a live run state, so an unknown
+// value is rejected instead of quietly matching nothing.
+func isKnownRunState(raw string) bool {
+	switch agent.RunState(raw) {
+	case agent.RunStateRunning, agent.RunStateWaitingConfirmation,
+		agent.RunStateWaitingAnswer, agent.RunStateCancelling:
+		return true
+	}
+	return false
+}
+
 func (s *Server) loadAgentRunEnrichment(ctx context.Context, sessionIDs []string, scopeOrg string) (map[string]agentRunEnrichment, error) {
 	out := make(map[string]agentRunEnrichment, len(sessionIDs))
 	if len(sessionIDs) == 0 {
@@ -184,4 +240,82 @@ func (s *Server) loadAgentRunEnrichment(ctx context.Context, sessionIDs []string
 		out[sessionID] = extra
 	}
 	return out, rows.Err()
+}
+
+// @Summary Stop a live agent run
+// @Description Admin-only. Cancels every running turn of the session; the session remains resumable.
+// @Tags admin
+// @Produce json
+// @Param session_id path string true "Session ID"
+// @Success 200 {object} map[string]any
+// @Failure 403 {object} map[string]string
+// @Failure 404 {object} map[string]string
+// @Failure 500 {object} map[string]string
+// @Failure 503 {object} map[string]string
+// @Security BearerAuth
+// @Router /admin/agent-runs/{session_id}/stop [post]
+func (s *Server) handleAdminStopAgentRun(w http.ResponseWriter, r *http.Request) {
+	// The auth middleware and RequireOrgOrPlatformAdmin already guarantee claims.
+	claims := ClaimsFromContext(r.Context())
+	if s.agentEngine == nil {
+		writeError(w, http.StatusInternalServerError, "agent engine not configured")
+		return
+	}
+	sessionID := r.PathValue("session_id")
+	if !isValidUUID(sessionID) {
+		writeError(w, http.StatusNotFound, "session not found")
+		return
+	}
+
+	var orgID string
+	err := s.db.Pool.QueryRow(r.Context(), `
+		SELECT a.org_id FROM agent_sessions s JOIN agents a ON a.id = s.agent_id WHERE s.id = $1
+	`, sessionID).Scan(&orgID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load session")
+		return
+	}
+	if !claims.IsPlatformAdmin && orgID != claims.OrgID {
+		writeError(w, http.StatusNotFound, "session not found")
+		return
+	}
+
+	entries, err := s.agentEngine.ListRuns(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list runs")
+		return
+	}
+	active := 0
+	for _, entry := range entries {
+		if entry.SessionID == sessionID {
+			active++
+		}
+	}
+
+	cancelled, err := s.agentEngine.StopSessionRun(r.Context(), sessionID, claims.UserID)
+	if err != nil {
+		// The stop could not be persisted, so it may never reach the replica
+		// holding the run: reporting success would be a lie.
+		writeError(w, http.StatusServiceUnavailable, "could not deliver stop")
+		return
+	}
+
+	state := "not_running"
+	if active > 0 {
+		state = "cancelling"
+		s.audit.Log(r.Context(), audit.Entry{
+			OrgID: orgID, UserID: claims.UserID,
+			Action: "agent_run.admin_stop", ResourceType: "agent_session", ResourceID: sessionID,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session_id":     sessionID,
+		"state":          state,
+		"runs_cancelled": cancelled,
+	})
 }

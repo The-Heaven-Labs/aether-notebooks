@@ -663,8 +663,10 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/v1/templates", authMW(http.HandlerFunc(s.handleListTemplates)))
 	s.mux.Handle("DELETE /api/v1/templates/{id}", authMW(RequireRole("admin")(http.HandlerFunc(s.handleDeleteTemplate))))
 
-	// Platform admin routes
+	// Live agent runs: org admins see and stop their own org's turns, platform
+	// admins see the whole instance.
 	s.mux.Handle("GET /api/v1/admin/agent-runs", authMW(RequireOrgOrPlatformAdmin(http.HandlerFunc(s.handleAdminListAgentRuns))))
+	s.mux.Handle("POST /api/v1/admin/agent-runs/{session_id}/stop", authMW(RequireOrgOrPlatformAdmin(http.HandlerFunc(s.handleAdminStopAgentRun))))
 	s.mux.Handle("GET /api/v1/admin/orgs", authMW(RequirePlatformAdmin(http.HandlerFunc(s.handleAdminListOrgs))))
 	s.mux.Handle("POST /api/v1/admin/orgs", authMW(RequirePlatformAdmin(http.HandlerFunc(s.handleAdminCreateOrg))))
 	s.mux.Handle("DELETE /api/v1/admin/orgs/{id}", authMW(RequirePlatformAdmin(http.HandlerFunc(s.handleAdminDeleteOrg))))
