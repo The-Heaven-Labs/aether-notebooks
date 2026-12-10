@@ -1981,7 +1981,7 @@ HTTP API:
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/v1/admin/agent-runs` | List live runs (`?state=`, `?agent_id=`, `?org_id=` for platform admins) |
-| POST | `/api/v1/admin/agent-runs/{session_id}/stop` | Stop every live turn of the session |
+| POST | `/api/v1/admin/agent-runs/{session_id}/stop` | Stop the live runs of the session that the listing saw |
 
 Both require an org admin or platform admin token. Stops are audited as `agent_run.admin_stop`.
 
@@ -1989,8 +1989,10 @@ Operational notes:
 
 - Runs live in Redis as `aether:agent:run:{run_id}` with a 90s TTL refreshed every 20s. A crashed
   pod disappears within 90s; no cleanup job is needed.
-- Stop is delivered on the `aether:agent:admin-cancel` channel, so it reaches the replica holding
-  the run. With Redis unavailable the action only reaches the local replica.
+- Stop is durable: the handler writes `aether:agent:run-cancel:{session_id}` (2 min TTL) before
+  publishing on the `aether:agent:admin-cancel` channel, so it reaches the replica holding the run —
+  via the broadcast, or via that replica's next heartbeat when the broadcast is lost. With Redis
+  unavailable the action only reaches the local replica.
 - A registry write failure never fails an agent turn; the turn simply runs untracked.
 ```
 

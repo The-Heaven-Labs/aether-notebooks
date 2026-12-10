@@ -117,15 +117,25 @@ failed.
 
 ### Cancellation bus
 
-Channel: `aether:agent:admin-cancel`, payload `{session_id, reason, requested_by, requested_at}`.
+Channel: `aether:agent:admin-cancel`, payload `{session_id, reason, run_ids, requested_by,
+requested_at}`.
 
-1. The admin handler authorizes the session, publishes the payload, and also calls
-   `engine.CancelSession` locally (works when no Redis is configured).
-2. Every replica subscribes in `StartBackgroundJobs` and unsubscribes in `Close`. On receipt it
-   cancels matching local runs and marks them `cancelling`.
-3. The owning replica's engine defer publishes `{"type":"cancelled","reason":"stopped_by_admin"}`
-   on the session stream, so an attached WebSocket client updates immediately. The additive
-   `reason` field is ignored by current clients.
+1. The admin handler authorizes the session, writes the durable intent
+   `aether:agent:run-cancel:{session_id}` (2 min TTL, same payload) **before** publishing, then
+   publishes the payload, then calls `engine.CancelSession` locally (works when no Redis is
+   configured). The intent is what makes the stop durable: the publish is fire-and-forget, so a
+   broadcast that lands while the owning replica is reconnecting would otherwise be lost. A failed
+   intent write is answered `503` instead of a claimed stop.
+2. Every replica subscribes in `StartBackgroundJobs` and the subscription is joined in `Close`. On
+   receipt it cancels the local runs the payload names (or every local run of the session when
+   `run_ids` is empty) and marks them `cancelling`. A stop is scoped to the runs the admin listed: a
+   turn of the same session that starts afterwards keeps running.
+3. The owning replica's 20s heartbeat also consumes a persisted intent, so a broadcast lost while
+   that replica was reconnecting is still applied. A spent intent is compare-and-deleted, and the
+   2 min TTL bounds a stale one (a new turn clears an intent that provably targeted a previous turn).
+4. The owning replica's engine defer publishes `{"type":"cancelled","reason":"stopped_by_admin"}` /
+   `"stopped_by_user"` on the session stream, so an attached WebSocket client updates immediately.
+   The additive `reason` field is ignored by older clients.
 
 Cancellation is cooperative: the turn stops at the next context check. Tools that use the request
 context (HTTP/webhook, SQL drivers) abort promptly; a tool blocked in a non-context-aware call

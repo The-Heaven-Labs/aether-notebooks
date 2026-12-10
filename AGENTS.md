@@ -424,6 +424,32 @@ A per-component estimate (system prompt, history, user message, tool definitions
 
 Chat messages now include `created_at` timestamps displayed as muted text at the top of each message bubble.
 
+## Live Agent Runs (Admin)
+
+`agent.Engine.ProcessMessage` registers every top-level turn in a Redis run registry
+(`internal/agent/runs.go`): `aether:agent:run:{run_id}` carries state (`running`,
+`waiting_confirmation`, `waiting_answer`, `cancelling`), start/update timestamps, pod id, and turn
+counters, with a 90s TTL refreshed every 20s. Titles, emails, and token totals are enriched from
+Postgres at read time, so the registry never stores content and cannot serve stale names. Admins read
+it through `GET /api/v1/admin/agent-runs` (`internal/api/admin_agent_runs.go`; org admins hard-scoped
+to their token's org — an org admin with no org claim gets 403 — and platform admins may filter with
+`?org_id=`, while `org_id`/`agent_id`/`state` are validated before they reach SQL).
+
+Stopping goes through `POST /api/v1/admin/agent-runs/{session_id}/stop` and is scoped to the runs the
+listing saw: the admin handler resolves the session's org (404 for an unknown or foreign-org session),
+lists the session's live run IDs, and calls `Engine.StopSessionRun`. That call writes the durable
+intent `aether:agent:run-cancel:{session_id}` (2 min TTL, JSON with `reason`, `requested_by`,
+`requested_at`, and the target `run_ids`) **before** publishing on `aether:agent:admin-cancel`. The
+owning replica consumes the intent from its 20s heartbeat, so a broadcast lost while a replica was
+reconnecting is recovered, and both paths cancel exactly the named runs. A failed intent write
+surfaces as 503 rather than a claimed stop. `StartAdminCancelSubscriber` is started from `Server.StartBackgroundJobs` and
+joined by `StopAdminCancelSubscriber` in `Server.Close`. Stop is cooperative, leaves the session
+resumable, and never touches `ended_at`; a user cancel over the session WebSocket shares the same
+lifecycle (state `cancelling` plus a reason-bearing `cancelled` event, `stopped_by_user` /
+`stopped_by_admin`). The web surface is `/agents/live` (`web/src/pages/AgentRunsPage.tsx`), polling
+every 3s and rendering identifiers, counts, and token totals only — never content. Operator notes:
+`docs/admin-agent-runs.md`.
+
 ## Reasoning Effort
 
 Reasoning effort is configurable per-chat via a dropdown in the agent info bar. The `default_params` JSONB on `model_configs` stores:
