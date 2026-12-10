@@ -664,6 +664,7 @@ func (s *Server) routes() {
 	s.mux.Handle("DELETE /api/v1/templates/{id}", authMW(RequireRole("admin")(http.HandlerFunc(s.handleDeleteTemplate))))
 
 	// Platform admin routes
+	s.mux.Handle("GET /api/v1/admin/agent-runs", authMW(RequireOrgOrPlatformAdmin(http.HandlerFunc(s.handleAdminListAgentRuns))))
 	s.mux.Handle("GET /api/v1/admin/orgs", authMW(RequirePlatformAdmin(http.HandlerFunc(s.handleAdminListOrgs))))
 	s.mux.Handle("POST /api/v1/admin/orgs", authMW(RequirePlatformAdmin(http.HandlerFunc(s.handleAdminCreateOrg))))
 	s.mux.Handle("DELETE /api/v1/admin/orgs/{id}", authMW(RequirePlatformAdmin(http.HandlerFunc(s.handleAdminDeleteOrg))))
