@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useId } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../api/client'
 import { AppShell } from '../components/AppShell'
+import '../components/StyledTable.css'
 import { NumberInput } from '../components/NumberInput'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Pagination } from '../components/Pagination'
@@ -1065,7 +1066,7 @@ export function AdminPage() {
 
       {isPlatformAdmin && tab === 'orgs' && (
         <>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 16, alignItems: 'center' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16, alignItems: 'center' }}>
             <input
               style={{ ...styles.input, flex: 1, maxWidth: 300 }}
               placeholder="Org name"
@@ -1120,7 +1121,7 @@ export function AdminPage() {
               {orgDeleteError && <div style={deleteStyles.error}>{orgDeleteError}</div>}
             </div>
           </ConfirmDialog>
-          <table style={styles.table}>
+          <table className="aether-styled-table" style={styles.table}>
             <thead><tr>
               <th style={styles.th}>Name</th>
               <th style={styles.th}>Slug</th>
@@ -1131,11 +1132,11 @@ export function AdminPage() {
             <tbody>
               {orgs.map(o => (
                 <tr key={o.id}>
-                  <td style={styles.td}>{o.name}</td>
-                  <td style={styles.td}>{o.slug}</td>
-                  <td style={styles.td}>{o.member_count}</td>
-                  <td style={styles.td}>{new Date(o.created_at).toLocaleDateString()}</td>
-                  <td style={styles.td}>
+                  <td style={styles.td} data-label="Name">{o.name}</td>
+                  <td style={styles.td} data-label="Slug">{o.slug}</td>
+                  <td style={styles.td} data-label="Members">{o.member_count}</td>
+                  <td style={styles.td} data-label="Created">{new Date(o.created_at).toLocaleDateString()}</td>
+                  <td style={styles.td} data-label="Actions">
                     <button
                       style={deleteStyles.dangerBtn}
                       onClick={() => { setConfirmDeleteOrg(o); setConfirmOrgName(''); setOrgDeleteError(null) }}
@@ -1155,7 +1156,7 @@ export function AdminPage() {
 
       {isPlatformAdmin && tab === 'users' && (
         <>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 16, justifyContent: 'flex-end' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16, justifyContent: 'flex-end' }}>
             <input
               style={{ ...styles.input, maxWidth: 280 }}
               placeholder="Search users by email or name…"
@@ -1175,7 +1176,7 @@ export function AdminPage() {
           >
             {userDeleteError && <div style={deleteStyles.error}>{userDeleteError}</div>}
           </ConfirmDialog>
-          <table style={styles.table}>
+          <table className="aether-styled-table" style={styles.table}>
             <thead><tr>
               <th style={styles.th}>Email</th>
               <th style={styles.th}>Name</th>
@@ -1186,9 +1187,9 @@ export function AdminPage() {
             <tbody>
               {users.map(u => (
                 <tr key={u.id}>
-                  <td style={styles.td}>{u.email}</td>
-                  <td style={styles.td}>{u.name}</td>
-                  <td style={styles.td}>
+                  <td style={styles.td} data-label="Email">{u.email}</td>
+                  <td style={styles.td} data-label="Name">{u.name}</td>
+                  <td style={styles.td} data-label="Platform Admin">
                     <button
                       style={{
                         ...ssoStyles.iconBtn,
@@ -1204,8 +1205,8 @@ export function AdminPage() {
                       {u.is_platform_admin ? 'Admin' : 'User'}
                     </button>
                   </td>
-                  <td style={styles.td}>{u.orgs.join(', ')}</td>
-                  <td style={styles.td}>
+                  <td style={styles.td} data-label="Orgs">{u.orgs.join(', ')}</td>
+                  <td style={styles.td} data-label="Actions">
                     <button
                       style={deleteStyles.dangerBtn}
                       onClick={() => { setConfirmDeleteUser(u); setUserDeleteError(null) }}

@@ -69,6 +69,7 @@ func newTestEngine(db *database.DB) *Engine {
 		pool:               db.Pool,
 		tokenCounter:       NewTokenCounter(),
 		streams:            NewStreamManager(nil),
+		runs:               NewRunRegistry(nil),
 		session:            NewSessionStore(db.Pool, nil),
 		toolTimeoutDefault: DefaultToolTimeout,
 		// Tools now fail closed without a permission resolver; bare test

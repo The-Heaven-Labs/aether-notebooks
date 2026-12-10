@@ -76,3 +76,10 @@ func MCPToolsForTokenForTest(claims *auth.Claims) map[string]struct{} {
 func (s *Server) SetDemoSeederForTest(seeder func(context.Context, string) (string, error)) {
 	s.demoSeeder = seeder
 }
+
+// SetAgentEngineForTest swaps the agent engine so tests can exercise a degraded
+// registry (for example a Redis client pointed at a dead address) without
+// disturbing the shared one.
+func (s *Server) SetAgentEngineForTest(engine *agent.Engine) {
+	s.agentEngine = engine
+}

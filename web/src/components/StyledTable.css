@@ -1,0 +1,54 @@
+/*
+ * Narrow screens: the shared table becomes a stack of labelled rows instead of
+ * a horizontally scrolling table. Labels come from data-label (set by
+ * StyledTable from the headers). !important is required because cells carry
+ * inline padding/borders.
+ */
+@media (max-width: 800px) {
+  .aether-styled-table,
+  .aether-styled-table tbody,
+  .aether-styled-table tr,
+  .aether-styled-table td {
+    display: block;
+    width: 100% !important;
+  }
+
+  .aether-styled-table thead {
+    display: none;
+  }
+
+  .aether-styled-table tr {
+    padding: 6px 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .aether-styled-table td {
+    display: flex !important;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 12px !important;
+    border: 0 !important;
+    text-align: left !important;
+  }
+
+  .aether-styled-table td::before {
+    content: attr(data-label);
+    flex: 0 0 36%;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .aether-styled-table td[data-label='']::before,
+  .aether-styled-table td:not([data-label])::before {
+    display: none;
+  }
+
+  .aether-styled-table td[colspan] {
+    display: block !important;
+  }
+}

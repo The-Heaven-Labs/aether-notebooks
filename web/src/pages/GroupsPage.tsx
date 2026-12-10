@@ -1047,9 +1047,11 @@ const styles: Record<string, React.CSSProperties> = {
   body: { maxWidth: 860, margin: '0 auto', padding: '32px 40px', width: '100%' },
   header: { marginBottom: 24 },
   title: { fontSize: 22, fontWeight: 700, margin: '0 0 16px 0' },
-  createRow: { display: 'flex', gap: 10, alignItems: 'center', marginBottom: 8 },
+  createRow: { display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', marginBottom: 8 },
   input: {
-    flex: 1,
+    flex: '1 1 160px',
+    minWidth: 0,
+    boxSizing: 'border-box',
     padding: '7px 12px',
     border: '1px solid var(--border)',
     borderRadius: 4,
@@ -1060,6 +1062,7 @@ const styles: Record<string, React.CSSProperties> = {
     outline: 'none',
   },
   primaryBtn: {
+    flexShrink: 0,
     padding: '7px 16px',
     background: 'var(--button-primary-bg)',
     color: 'var(--button-primary-text)',

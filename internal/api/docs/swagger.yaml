@@ -1118,6 +1118,104 @@ paths:
       summary: Update ACL
       tags:
       - permissions
+  /admin/agent-runs:
+    get:
+      description: Org admins see their own org's live turns; platform admins see
+        the whole instance and may narrow it with org_id. Returns identifiers, counts
+        and token totals; never message content.
+      parameters:
+      - description: Filter to one org (platform admins only)
+        in: query
+        name: org_id
+        type: string
+      - description: Filter by run state (running, waiting_confirmation, waiting_answer,
+          cancelling)
+        in: query
+        name: state
+        type: string
+      - description: Filter by agent ID
+        in: query
+        name: agent_id
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: List live agent runs
+      tags:
+      - admin
+  /admin/agent-runs/{session_id}/stop:
+    post:
+      description: Admin-only. Stops the live runs of the session the admin listing
+        saw; a turn that started afterwards keeps running, and the session remains
+        resumable.
+      parameters:
+      - description: Session ID
+        in: path
+        name: session_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Stop a live agent run
+      tags:
+      - admin
   /admin/motd:
     get:
       description: Get all MOTD messages including expired ones (admin only)

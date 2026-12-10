@@ -402,21 +402,21 @@ function AuditRow({ entry }: { entry: AuditEntry }) {
 
   return (
     <tr style={styles.tr}>
-      <td style={styles.td}>
+      <td style={styles.td} data-label="Timestamp">
         <span style={styles.date}>{dateStr}</span>
         <span style={styles.time}>{timeStr}</span>
       </td>
-      <td style={styles.td}>
+      <td style={styles.td} data-label="Action">
         <span style={styles.badge}>{entry.action}</span>
       </td>
-      <td style={styles.td}>
+      <td style={styles.td} data-label="Resource Type">
         <span style={styles.mono}>{entry.resource_type || '—'}</span>
       </td>
-      <td style={styles.td} title={entry.resource_id}>
+      <td style={styles.td} data-label="Resource" title={entry.resource_id}>
         <ResourceCell entry={entry} />
         {isCellExecute && <CellExecuteMeta metadata={entry.metadata!} />}
       </td>
-      <td style={styles.td} title={entry.user_id}>
+      <td style={styles.td} data-label="User" title={entry.user_id}>
         <span>{entry.user_email || entry.user_id || '—'}</span>
         {entry.metadata?.actor === 'agent' ? (
           <span

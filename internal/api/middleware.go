@@ -328,6 +328,22 @@ func RequireRole(role string) func(http.Handler) http.Handler {
 	}
 }
 
+// RequireOrgOrPlatformAdmin accepts an org admin or an instance platform admin.
+func RequireOrgOrPlatformAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		claims := ClaimsFromContext(r.Context())
+		if claims == nil {
+			writeError(w, http.StatusUnauthorized, "not authenticated")
+			return
+		}
+		if claims.IsPlatformAdmin || claims.Role == "admin" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		writeError(w, http.StatusForbidden, "insufficient permissions")
+	})
+}
+
 // OrgIDFromContext returns the org ID resolved from the subdomain, or falls
 // back to the org ID in the JWT claims. Returns empty string if neither is available.
 func OrgIDFromContext(ctx context.Context) string {

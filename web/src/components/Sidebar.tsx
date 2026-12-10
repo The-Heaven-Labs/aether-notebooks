@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Home, LayoutDashboard, Database, Warehouse, Users, UserCircle, ClipboardList, ChevronLeft, ChevronRight, Bot, Brain, Wrench, Puzzle, X, Settings, Zap, Trash2, Activity } from 'lucide-react'
+import { Home, LayoutDashboard, Database, Warehouse, Users, UserCircle, ClipboardList, ChevronLeft, ChevronRight, Bot, Brain, Wrench, Puzzle, X, Settings, Zap, Trash2, Activity, Timer } from 'lucide-react'
 import { api } from '../api/client'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useAuth } from '../hooks/useAuth'
@@ -17,6 +17,7 @@ const ALL_NAV_ITEMS = [
   { to: '/groups',     title: 'Groups',      icon: <Users size={16} />,              desc: 'Permission groups for access control' },
   { to: '/audit',      title: 'Audit',       icon: <ClipboardList size={16} />,      desc: 'Audit log of actions across the organization' },
   { to: '/agents/stats', title: 'Stats',       icon: <Activity size={16} />,         desc: 'AI agent usage statistics and cost estimates' },
+  { to: '/agents/live', title: 'Live runs',   icon: <Timer size={16} />,            desc: 'Agent runs executing right now, with an admin stop control' },
   { to: '/trash',      title: 'Trash',       icon: <Trash2 size={16} />,             desc: 'Recently deleted items — restore or permanently delete' },
   { to: '/admin',      title: 'Admin',       icon: <Settings size={16} />,           desc: 'Instance-wide settings, users, and SSO configuration' },
 ]
@@ -54,7 +55,10 @@ export function Sidebar() {
   const NAV_ITEMS = useMemo(() =>
     ALL_NAV_ITEMS.filter(item => {
       if (item.to === '/audit') return user?.role === 'admin'
+      // Stats is org-admin only (its endpoint is RequireRole("admin")); the
+      // live-runs page also admits platform admins.
       if (item.to === '/agents/stats') return user?.role === 'admin'
+      if (item.to === '/agents/live') return user?.role === 'admin' || isPlatformAdmin
       if (item.to === '/warehouses') return user?.role === 'admin' && hasClickHouseConnector
       if (item.to === '/admin') return isPlatformAdmin
       return true

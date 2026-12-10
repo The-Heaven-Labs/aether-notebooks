@@ -68,6 +68,12 @@ type Engine struct {
 	frontendURL             string
 	publicURL               string
 	streams                 *StreamManager
+	runs                    *RunRegistry
+	runCancelMu             sync.Mutex
+	runCancelCancel         context.CancelFunc
+	// runCancelDone is closed when the admin-stop loop exits, so Stop can join
+	// it and a later Start can tell an exited loop from a running one.
+	runCancelDone chan struct{}
 }
 
 type ToolConfirmResult struct {
@@ -157,6 +163,9 @@ func (e *Engine) GetPageContext(sessionID string) *PageContextInfo {
 // same pod for confirm dialogs to work.
 func (e *Engine) SetToolConfirm(sessionID string, ch chan ToolConfirmResult) {
 	e.toolConfirmPending.Store(sessionID, ch)
+	if e.runs != nil {
+		e.runs.SetSessionState(sessionID, RunStateWaitingConfirmation)
+	}
 }
 
 func (e *Engine) ResolveToolConfirm(sessionID string, approved bool, toolName string) {
@@ -167,10 +176,16 @@ func (e *Engine) ResolveToolConfirm(sessionID string, approved bool, toolName st
 	if ch, ok := v.(chan ToolConfirmResult); ok {
 		ch <- ToolConfirmResult{Approved: approved, ToolName: toolName}
 	}
+	if e.runs != nil {
+		e.runs.SetSessionState(sessionID, RunStateRunning)
+	}
 }
 
 func (e *Engine) SetQuestionPending(sessionID string, ch chan string) {
 	e.questionPending.Store(sessionID, ch)
+	if e.runs != nil {
+		e.runs.SetSessionState(sessionID, RunStateWaitingAnswer)
+	}
 }
 
 func (e *Engine) ResolveQuestion(sessionID string, answer string) {
@@ -180,6 +195,9 @@ func (e *Engine) ResolveQuestion(sessionID string, answer string) {
 	}
 	if ch, ok := v.(chan string); ok {
 		ch <- answer
+	}
+	if e.runs != nil {
+		e.runs.SetSessionState(sessionID, RunStateRunning)
 	}
 }
 
@@ -272,8 +290,13 @@ func NewEngine(ctx context.Context, pool *pgxpool.Pool, rdb *redis.Client) *Engi
 		pool:               pool,
 		tokenCounter:       NewTokenCounter(),
 		streams:            NewStreamManager(rdb),
+		runs:               NewRunRegistry(rdb),
 		toolTimeoutDefault: DefaultToolTimeout,
 	}
+
+	// Wired before the engine is served any request: the heartbeat applies a
+	// durable admin stop through the same cancel path the broadcast uses.
+	engine.wireRunCancelIntent()
 
 	registerBuiltinTools(engine, pool)
 
@@ -485,6 +508,22 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 	if toolIDs != nil {
 		json.Unmarshal(toolIDs, &agent.ToolIDs)
 	}
+
+	// One derivation for both the registry's MaxTurns and the loop bound below:
+	// they must agree, and a second copy could silently drift.
+	maxTurns := 90
+	if agent.MaxTurns != nil && *agent.MaxTurns > 0 {
+		maxTurns = *agent.MaxTurns
+	}
+	run, runCtx := e.startRun(ctx, RunMeta{
+		SessionID: sessionID,
+		OrgID:     agent.OrgID,
+		AgentID:   agent.ID,
+		UserID:    session.UserID,
+		MaxTurns:  maxTurns,
+	})
+	defer run.Finish()
+	ctx = runCtx
 
 	mcpRows, err := e.pool.Query(ctx, `
 		SELECT ms.id, ms.org_id, ms.name, ms.type, ms.command, ms.args, ms.created_by, ms.created_at, ms.updated_at, ms.headers, ms.header_secrets
@@ -959,10 +998,6 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 	}
 	toolDefTokens := e.tokenCounter.CountToolDefs(toolsList, modelName)
 
-	maxTurns := 90
-	if agent.MaxTurns != nil && *agent.MaxTurns > 0 {
-		maxTurns = *agent.MaxTurns
-	}
 	var allToolCalls []models.ToolCall
 	modelCalls := 0
 	apiInputTotal := 0
@@ -978,6 +1013,7 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 	autoContinues := 0
 	var continuationPrefix strings.Builder
 	for turn := 0; turn < maxTurns; turn++ {
+		run.SetTurn(turn + 1)
 		turnStart := time.Now()
 		slog.Debug("engine: calling LLM", "session_id", sessionID, "turn", turn, "msgs", len(chatMsgs), "tools", len(toolsList))
 		chatMsgs = sanitizeChatMessages(chatMsgs)
@@ -1328,13 +1364,18 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 				RecordConnectorActivity: e.RecordConnectorActivity,
 				QuestionFunc: func(question string, options any, allowCustom bool) (string, error) {
 					ch := make(chan string, 1)
-					e.SetQuestionPending(sessionID, ch)
 					// Headless/API session: answer immediately so the select below
 					// receives a response instead of blocking until ctx deadline.
 					// Deliberately reports the absence of a user rather than
-					// picking an option — the agent decides how to proceed.
+					// picking an option — the agent decides how to proceed. The
+					// answer goes straight into the channel instead of through the
+					// pending map, so a headless turn neither advertises a
+					// transient waiting_answer state nor pays two synchronous
+					// Redis writes for a round-trip nobody observes.
 					if session.AutoAnswerQuestions {
-						e.ResolveQuestion(sessionID, noInteractiveUserAnswer)
+						ch <- noInteractiveUserAnswer
+					} else {
+						e.SetQuestionPending(sessionID, ch)
 					}
 					if onEvent != nil {
 						onEvent(EngineEvent{
@@ -1355,9 +1396,15 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 
 			if toolDef.ConfirmRequired && onEvent != nil {
 				ch := make(chan ToolConfirmResult, 1)
-				e.SetToolConfirm(sessionID, ch)
+				// Headless/API session: approve straight into the channel, so the
+				// turn neither advertises a transient waiting_confirmation state
+				// nor pays two synchronous Redis writes for a round-trip nobody
+				// observes. The tool_confirm_required event below still goes out,
+				// so attached clients render the call exactly as before.
 				if session.AutoApproveTools {
-					e.ResolveToolConfirm(sessionID, true, tc.Function.Name)
+					ch <- ToolConfirmResult{Approved: true, ToolName: tc.Function.Name}
+				} else {
+					e.SetToolConfirm(sessionID, ch)
 				}
 				eventArgs := tc.Function.Arguments
 				var currentSource string
