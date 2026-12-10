@@ -16,10 +16,12 @@ export function SectionHeader({ title, subtitle, children, stack = false }: Prop
       flexDirection: stack ? 'column' : 'row',
       alignItems: stack ? 'flex-start' : 'flex-end',
       justifyContent: 'space-between',
+      flexWrap: 'wrap',
+      rowGap: 12,
       gap: stack ? 8 : 0,
       marginBottom: 24,
     }}>
-      <div>
+      <div style={{ minWidth: 0 }}>
         <h2 style={{ fontSize: 22, fontWeight: 700, letterSpacing: '-0.3px', color: 'var(--text-primary)', margin: 0 }}>
           {title}
         </h2>
@@ -29,7 +31,11 @@ export function SectionHeader({ title, subtitle, children, stack = false }: Prop
           </p>
         )}
       </div>
-      {children && <div>{children}</div>}
+      {children && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: stack ? 'flex-start' : 'flex-end' }}>
+          {children}
+        </div>
+      )}
     </div>
   )
 }
