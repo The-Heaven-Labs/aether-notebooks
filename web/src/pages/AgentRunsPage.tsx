@@ -10,6 +10,7 @@ import { ErrorBanner } from '../components/ErrorBanner'
 import { SectionHeader } from '../components/SectionHeader'
 import { StyledTable, rowStyle, cellStyle } from '../components/StyledTable'
 import { useAuth } from '../hooks/useAuth'
+import { useMediaQuery } from '../hooks/useMediaQuery'
 import { formatTokens } from '../utils/agentStats'
 import { formatElapsed } from '../utils/formatElapsed'
 import { formatRelativeTime } from '../utils/formatRelativeTime'
@@ -29,6 +30,14 @@ const STATE_COLOR: Record<AgentRun['state'], string> = {
   cancelling: 'var(--text-muted)',
 }
 
+/** The agent a filter was selected for; the label survives polls where the
+ * agent's run has already ended, so the select never goes blank while a filter
+ * is still hiding rows. */
+interface AgentFilter {
+  id: string
+  name: string
+}
+
 /**
  * Instance-wide view of the agent turns that are executing right now.
  *
@@ -41,21 +50,25 @@ export function AgentRunsPage() {
   const qc = useQueryClient()
   const isPlatformAdmin = localStorage.getItem('aether_is_platform_admin') === 'true'
   const isAdmin = user?.role === 'admin' || isPlatformAdmin
+  // The table needs eleven columns; narrow viewports get one card per run.
+  const isNarrow = useMediaQuery(768)
 
   const [stateFilter, setStateFilter] = useState('')
-  const [agentFilter, setAgentFilter] = useState('')
+  const [agentFilter, setAgentFilter] = useState<AgentFilter | null>(null)
   const [orgFilter, setOrgFilter] = useState('')
   const [target, setTarget] = useState<AgentRun | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [, setTick] = useState(0)
+  // Render must stay pure: elapsed durations are derived from this ticking
+  // snapshot instead of calling Date.now() inline.
+  const [now, setNow] = useState(Date.now)
 
   useEffect(() => {
     document.title = 'Live agent runs — Aether Notebooks'
   }, [])
 
-  // Keeps "running for" moving between 10s polls.
+  // Keeps every "running for" and "last activity" value moving between polls.
   useEffect(() => {
-    const id = window.setInterval(() => setTick((t) => t + 1), 1000)
+    const id = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(id)
   }, [])
 
@@ -65,7 +78,7 @@ export function AgentRunsPage() {
     // Non-admins get the access notice instead: never fire a request the
     // server is guaranteed to reject.
     enabled: isAdmin,
-    refetchInterval: 10000,
+    refetchInterval: 3000,
     staleTime: 0,
     refetchIntervalInBackground: false,
   })
@@ -86,7 +99,7 @@ export function AgentRunsPage() {
     },
   })
 
-  const runs = data?.runs ?? []
+  const runs = useMemo(() => data?.runs ?? [], [data])
 
   const agents = useMemo(() => {
     const seen = new Map<string, string>()
@@ -94,11 +107,20 @@ export function AgentRunsPage() {
     return [...seen.entries()].sort((a, b) => a[1].localeCompare(b[1]))
   }, [runs])
 
+  // A selected agent whose run ended keeps its option (with the remembered
+  // name) so the active filter stays visible instead of silently emptying the
+  // table behind a blank-looking select.
+  const agentOptions = useMemo(() => {
+    if (!agentFilter || agents.some(([id]) => id === agentFilter.id)) return agents
+    return [[agentFilter.id, agentFilter.name] as [string, string], ...agents]
+  }, [agents, agentFilter])
+
   const visible = runs.filter((run) =>
     (!stateFilter || run.state === stateFilter) &&
-    (!agentFilter || run.agent_id === agentFilter) &&
+    (!agentFilter || run.agent_id === agentFilter.id) &&
     (!orgFilter || run.org_id.startsWith(orgFilter)),
   )
+  const hasFilters = stateFilter !== '' || agentFilter !== null || orgFilter !== ''
 
   if (!isAdmin) {
     return (
@@ -114,7 +136,7 @@ export function AgentRunsPage() {
   }
 
   const awaiting = runs.filter((run) => run.state === 'waiting_confirmation' || run.state === 'waiting_answer').length
-  const longest = runs.reduce((max, run) => Math.max(max, Date.now() - new Date(run.started_at).getTime()), 0)
+  const longest = runs.reduce((max, run) => Math.max(max, now - new Date(run.started_at).getTime()), 0)
   const tokensInFlight = runs.reduce((sum, run) => sum + run.tokens.input + run.tokens.output, 0)
 
   const kpis = [
@@ -123,6 +145,21 @@ export function AgentRunsPage() {
     { label: 'Longest run', value: formatElapsed(longest) },
     { label: 'Tokens in flight', value: formatTokens(tokensInFlight) },
   ]
+
+  const stopButton = (run: AgentRun) => (
+    <button
+      type="button"
+      style={styles.stopButton}
+      onClick={() => setTarget(run)}
+      disabled={run.state === 'cancelling' || stopRun.isPending}
+    >
+      <Square size={12} /> Stop run
+    </button>
+  )
+
+  const sessionLabel = (run: AgentRun) => run.session_title || `Session ${run.session_id.slice(0, 8)}`
+  const runningFor = (run: AgentRun) => formatElapsed(now - new Date(run.started_at).getTime())
+  const lastActivity = (run: AgentRun) => formatRelativeTime(run.last_activity_at, now) || '—'
 
   return (
     <AppShell>
@@ -156,11 +193,19 @@ export function AgentRunsPage() {
           <select
             aria-label="Filter by agent"
             style={styles.control}
-            value={agentFilter}
-            onChange={(e) => setAgentFilter(e.target.value)}
+            value={agentFilter?.id ?? ''}
+            onChange={(e) => {
+              const id = e.target.value
+              if (!id) {
+                setAgentFilter(null)
+                return
+              }
+              const known = runs.find((run) => run.agent_id === id)
+              setAgentFilter({ id, name: known?.agent_name ?? id })
+            }}
           >
             <option value="">All agents</option>
-            {agents.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            {agentOptions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
           {isPlatformAdmin && (
             <input
@@ -183,14 +228,82 @@ export function AgentRunsPage() {
         </div>
 
         {!isLoading && visible.length === 0 && !error && (
-          <EmptyState
-            icon={<Activity size={22} />}
-            title="No agent runs are active"
-            text="Runs appear here as soon as an agent starts working."
-          />
+          hasFilters ? (
+            <EmptyState
+              icon={<Activity size={22} />}
+              title="No runs match the selected filters"
+              text="Clear the state, agent, or org filter to see every active run."
+            />
+          ) : (
+            <EmptyState
+              icon={<Activity size={22} />}
+              title="No agent runs are active"
+              text="Runs appear here as soon as an agent starts working."
+            />
+          )
         )}
 
-        {visible.length > 0 && (
+        {visible.length > 0 && isNarrow && (
+          <div style={styles.cards}>
+            {visible.map((run) => (
+              <div key={run.run_id} style={styles.card}>
+                <div style={styles.cardHeader}>
+                  <span style={{ ...styles.stateChip, color: STATE_COLOR[run.state] }}>
+                    {STATE_LABEL[run.state]}
+                  </span>
+                  <span style={styles.cardTitle}>{sessionLabel(run)}</span>
+                </div>
+                <dl style={styles.cardFields}>
+                  <div style={styles.cardField}>
+                    <dt style={styles.cardLabel}>Agent</dt>
+                    <dd style={styles.cardValue}>
+                      {run.agent_name}
+                      <span style={styles.muted}> · {run.model_name || '—'}</span>
+                    </dd>
+                  </div>
+                  <div style={styles.cardField}>
+                    <dt style={styles.cardLabel}>User</dt>
+                    <dd style={styles.cardValue}>{run.user_email}</dd>
+                  </div>
+                  {isPlatformAdmin && (
+                    <div style={styles.cardField}>
+                      <dt style={styles.cardLabel}>Org</dt>
+                      <dd style={styles.cardValue}>{run.org_name}</dd>
+                    </div>
+                  )}
+                  <div style={styles.cardField}>
+                    <dt style={styles.cardLabel}>Notebook</dt>
+                    <dd style={styles.cardValue}>{run.notebook_title || '—'}</dd>
+                  </div>
+                  <div style={styles.cardField}>
+                    <dt style={styles.cardLabel}>Running for</dt>
+                    <dd style={styles.cardValue}>{runningFor(run)}</dd>
+                  </div>
+                  <div style={styles.cardField}>
+                    <dt style={styles.cardLabel}>Turns</dt>
+                    <dd style={styles.cardValue}>{run.current_turn}/{run.max_turns}</dd>
+                  </div>
+                  <div style={styles.cardField}>
+                    <dt style={styles.cardLabel}>Tokens</dt>
+                    <dd
+                      style={styles.cardValue}
+                      title={`cache ${formatTokens(run.tokens.cache_read)} · reasoning ${formatTokens(run.tokens.reasoning)} · subagents ${formatTokens(run.tokens.subagent_input + run.tokens.subagent_output)}`}
+                    >
+                      {formatTokens(run.tokens.input)} in / {formatTokens(run.tokens.output)} out
+                    </dd>
+                  </div>
+                  <div style={styles.cardField}>
+                    <dt style={styles.cardLabel}>Last activity</dt>
+                    <dd style={styles.cardValue}>{lastActivity(run)}</dd>
+                  </div>
+                </dl>
+                {stopButton(run)}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {visible.length > 0 && !isNarrow && (
           <StyledTable headers={[
             'State',
             'Session',
@@ -211,9 +324,7 @@ export function AgentRunsPage() {
                     {STATE_LABEL[run.state]}
                   </span>
                 </td>
-                <td style={cellStyle}>
-                  {run.session_title || `Session ${run.session_id.slice(0, 8)}`}
-                </td>
+                <td style={cellStyle}>{sessionLabel(run)}</td>
                 <td style={cellStyle}>{run.notebook_title || '—'}</td>
                 <td style={cellStyle}>
                   {run.agent_name}
@@ -221,7 +332,7 @@ export function AgentRunsPage() {
                 </td>
                 <td style={cellStyle}>{run.user_email}</td>
                 {isPlatformAdmin && <td style={cellStyle}>{run.org_name}</td>}
-                <td style={cellStyle}>{formatElapsed(Date.now() - new Date(run.started_at).getTime())}</td>
+                <td style={cellStyle}>{runningFor(run)}</td>
                 <td style={cellStyle}>{run.current_turn}/{run.max_turns}</td>
                 <td
                   style={cellStyle}
@@ -229,17 +340,8 @@ export function AgentRunsPage() {
                 >
                   {formatTokens(run.tokens.input)} in / {formatTokens(run.tokens.output)} out
                 </td>
-                <td style={cellStyle}>{formatRelativeTime(run.last_activity_at) || '—'}</td>
-                <td style={cellStyle}>
-                  <button
-                    type="button"
-                    style={styles.stopButton}
-                    onClick={() => setTarget(run)}
-                    disabled={run.state === 'cancelling' || stopRun.isPending}
-                  >
-                    <Square size={12} /> Stop run
-                  </button>
-                </td>
+                <td style={cellStyle}>{lastActivity(run)}</td>
+                <td style={cellStyle}>{stopButton(run)}</td>
               </tr>
             ))}
           </StyledTable>
@@ -289,4 +391,18 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: 4, border: '1px solid var(--border)', background: 'transparent',
     color: 'var(--text-primary)', cursor: 'pointer', fontSize: 12,
   },
+  cards: { display: 'flex', flexDirection: 'column', gap: 12 },
+  card: {
+    display: 'flex', flexDirection: 'column', gap: 12, padding: 16,
+    border: '1px solid var(--border)', borderRadius: 4, background: 'var(--bg-card)',
+  },
+  cardHeader: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: 10 },
+  cardTitle: { fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' },
+  cardFields: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px 16px', margin: 0 },
+  cardField: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 },
+  cardLabel: {
+    fontSize: 10, fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase',
+    color: 'var(--text-muted)', fontFamily: 'var(--font-mono)',
+  },
+  cardValue: { margin: 0, fontSize: 13, color: 'var(--text-primary)', overflowWrap: 'anywhere' },
 }

@@ -55,7 +55,10 @@ export function Sidebar() {
   const NAV_ITEMS = useMemo(() =>
     ALL_NAV_ITEMS.filter(item => {
       if (item.to === '/audit') return user?.role === 'admin'
-      if (item.to === '/agents/stats' || item.to === '/agents/live') return user?.role === 'admin' || isPlatformAdmin
+      // Stats is org-admin only (its endpoint is RequireRole("admin")); the
+      // live-runs page also admits platform admins.
+      if (item.to === '/agents/stats') return user?.role === 'admin'
+      if (item.to === '/agents/live') return user?.role === 'admin' || isPlatformAdmin
       if (item.to === '/warehouses') return user?.role === 'admin' && hasClickHouseConnector
       if (item.to === '/admin') return isPlatformAdmin
       return true
