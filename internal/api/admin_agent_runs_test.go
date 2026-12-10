@@ -167,21 +167,41 @@ func TestAdminAgentRunsStopLeavesSessionEndedAtUntouched(t *testing.T) {
 }
 
 // TestAdminAgentRunsStopAllowsPlatformAdminAcrossOrgs covers the instance-wide
-// side of the stop guard: a platform admin may stop a session belonging to an
-// org their token is not scoped to.
+// side of the stop guard: a platform admin whose token is scoped to a different
+// org may stop this session, and the stop is recorded against a real user. The
+// actor is a created user on purpose — audit_logs.user_id references users(id),
+// so a synthetic claim subject would make the audit insert fail while the
+// handler still answered 200, hiding the very record this test is about.
 func TestAdminAgentRunsStopAllowsPlatformAdminAcrossOrgs(t *testing.T) {
 	f := setupRunsFixture(t)
 
-	req := httptest.NewRequest("POST", "/api/v1/admin/agent-runs/"+f.sessionID+"/stop", nil)
-	withPlatformAdminClaims(req)
-	rec := httptest.NewRecorder()
-	f.srv.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	adminToken := registerAndGetToken(t, f.srv,
+		fmt.Sprintf("runs-platform-%d@example.com", time.Now().UnixNano()), "Platform Admin Org")
+	adminUserID := userIDFromToken(t, f.srv, adminToken)
+	adminOrgID := orgIDFromUser(t, f.srv, adminUserID)
+	require.NotEqual(t, f.orgID, adminOrgID, "the platform admin must be scoped to another org")
+	_, err := f.srv.DB().Pool.Exec(context.Background(),
+		`UPDATE users SET is_platform_admin = true WHERE id = $1`, adminUserID)
+	require.NoError(t, err)
 
-	var body map[string]any
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	// A platform-admin token scoped to the admin's own org, exactly like the
+	// instance-wide console issues it.
+	token, err := testJWT.IssuePlatformAdmin(adminUserID, adminOrgID, "admin")
+	require.NoError(t, err)
+
+	rec, body := doRunsRequest(t, f.srv, "POST", "/api/v1/admin/agent-runs/"+f.sessionID+"/stop", token)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, f.sessionID, body["session_id"])
 	require.Equal(t, "cancelling", body["state"])
+
+	var action, auditOrgID, auditUserID string
+	require.NoError(t, f.srv.DB().Pool.QueryRow(context.Background(),
+		`SELECT action, org_id, user_id FROM audit_logs WHERE resource_id = $1 ORDER BY created_at DESC LIMIT 1`,
+		f.sessionID).Scan(&action, &auditOrgID, &auditUserID))
+	require.Equal(t, "agent_run.admin_stop", action)
+	require.Equal(t, f.orgID, auditOrgID,
+		"the audit row must carry the stopped session's org, not the admin's")
+	require.Equal(t, adminUserID, auditUserID, "the audit row must blame the platform admin")
 }
 
 func TestAdminAgentRunsStopWithoutActiveRun(t *testing.T) {
@@ -233,8 +253,7 @@ func TestAdminAgentRunsStopPersistsDurableIntent(t *testing.T) {
 		RunIDs []string `json:"run_ids"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(raw), &payload))
-	listed, err := agent.NewRunRegistry(rdb).List(context.Background())
-	require.NoError(t, err)
+	listed := agent.NewRunRegistry(rdb).List(context.Background())
 	var listedRunID string
 	for _, entry := range listed {
 		if entry.SessionID == f.sessionID {

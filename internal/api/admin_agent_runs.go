@@ -74,11 +74,10 @@ func (s *Server) handleAdminListAgentRuns(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	entries, err := s.agentEngine.ListRuns(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list runs")
-		return
-	}
+	// ListRuns degrades to this pod's runs on a Redis failure instead of
+	// failing, so there is no error branch here on purpose: blanking a listing
+	// that already has correct local snapshots would be the worse answer.
+	entries := s.agentEngine.ListRuns(r.Context())
 
 	filtered := make([]agent.RunEntry, 0, len(entries))
 	for _, entry := range entries {
@@ -314,10 +313,6 @@ func (s *Server) handleAdminStopAgentRun(w http.ResponseWriter, r *http.Request)
 	// must not claim one; the metadata on the rows it does write (delivered,
 	// runs_cancelled, active_runs) keeps the two paths distinguishable.
 	applied := adminStopOutcome(cancelled, stopErr == nil, active)
-	state := "not_running"
-	if applied {
-		state = "cancelling"
-	}
 	if applied {
 		// Detached and bounded: the stop has already been applied, so a client
 		// that hung up mid-request must not also lose the audit row. The write
@@ -343,6 +338,10 @@ func (s *Server) handleAdminStopAgentRun(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	state := "not_running"
+	if applied {
+		state = "cancelling"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"session_id":     sessionID,
 		"state":          state,

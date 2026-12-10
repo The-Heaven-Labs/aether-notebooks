@@ -160,12 +160,15 @@ type RunRegistry struct {
 	rdb   *redis.Client
 	podID string
 
-	// onCancelIntent applies a durable admin stop to this pod's runs. The reason
-	// comes from the stored intent, so the stream event attached clients render
-	// says why the turn stopped. It is wired to the engine's cancel path, so a
-	// stop whose broadcast was lost is still applied by the heartbeat. A nil
-	// handler (a bare registry in tests) never cancels anything.
-	onCancelIntent func(sessionID, reason string) bool
+	// onCancelIntent applies a durable admin stop to this pod's runs: runIDs are
+	// the runs the stored intent names (nil when it names none, so every local
+	// run of the session is a candidate), so a run that started after the stop
+	// is never caught by the heartbeat either. The reason comes from the stored
+	// intent, so the stream event attached clients render says why the turn
+	// stopped. It is wired to the engine's cancel path, so a stop whose
+	// broadcast was lost is still applied by the heartbeat. A nil handler (a
+	// bare registry in tests) never cancels anything.
+	onCancelIntent func(sessionID, reason string, runIDs []string) bool
 
 	mu   sync.RWMutex
 	runs map[string]*localRun
@@ -304,12 +307,10 @@ func (r *RunRegistry) heartbeat(run *localRun) {
 		case <-ticker.C:
 			// The durable stop is applied here, not only in the pub/sub loop: a
 			// broadcast that lands while this pod is reconnecting is lost, and
-			// the turn would keep running until the client gave up on it.
-			// One snapshot for the tick: StartedAt is immutable, and it is read
-			// before the lock that refreshes UpdatedAt so the intent is checked
-			// against the run's own start rather than a later timestamp.
-			snapshot := run.snapshot()
-			r.consumeCancelIntent(run.sessionID, snapshot.StartedAt, run.runID)
+			// the turn would keep running until the client gave up on it. The
+			// intent is compared against the live local runs this registry holds,
+			// which always includes this one, so no start time is passed in.
+			r.consumeCancelIntent(run.sessionID, run.runID)
 			run.mu.Lock()
 			run.entry.UpdatedAt = time.Now().UTC()
 			entry := run.entry
@@ -367,21 +368,20 @@ func (r *RunRegistry) clearCancelIntent(sessionID string) {
 }
 
 // consumeCancelIntent applies a durable admin stop to this pod's runs and
-// reports whether one was delivered. The intent key is deleted only when the
-// engine's handler actually transitioned a run: an intent this pod cannot act
-// on (the run lives on another replica, or already finished) is left readable
-// for the pod that owns it, until runCancelIntentTTL expires.
+// reports whether one was delivered.
 //
-// startedAt is this run's start time and runID identifies it. When the intent
-// names the runs the admin targeted (RunIDs), it applies to those runs only:
-// a turn that started after the stop can never be caught by a skewed clock,
-// and the intent is left in place for the run that was targeted. An unscoped
-// intent (older payload shape, or a degraded listing that could not name its
-// runs) falls back to the timestamp rule: it applies unless it was requested
-// before every local run of the session started, which places it in a previous
-// turn (StopSessionRun's SET can land after Start's DEL). A payload with no (or
-// an unparseable) timestamp carries no such evidence, so it stays applicable.
-func (r *RunRegistry) consumeCancelIntent(sessionID string, startedAt time.Time, runID string) bool {
+// runID identifies the run whose heartbeat noticed the intent. When the intent
+// names the runs the admin targeted (RunIDs), it applies to those runs only: a
+// turn that started after the stop can never be caught by a skewed clock, and
+// an intent naming a run this pod does not hold is left for the replica that
+// does. An unscoped intent (older payload shape, or a degraded listing that
+// could not name its runs) falls back to the timestamp rule: it is stale when
+// it was requested before every live run of this session on this pod started,
+// which places it in a previous turn (StopSessionRun's SET can land after
+// Start's DEL). Once it is provably spent — delivered, or stale — the key is
+// deleted; an intent still waiting for a named run elsewhere is left until
+// runCancelIntentTTL expires.
+func (r *RunRegistry) consumeCancelIntent(sessionID string, runID string) bool {
 	if r.rdb == nil || r.onCancelIntent == nil || sessionID == "" {
 		return false
 	}
@@ -396,57 +396,104 @@ func (r *RunRegistry) consumeCancelIntent(sessionID string, startedAt time.Time,
 		return false
 	}
 
-	// The reason travels with the intent so a stop recovered from the key
-	// reports the same cause as one delivered by the broadcast; an empty or
-	// corrupt payload falls back to the admin default.
+	// The reason and the target set travel with the intent so a stop recovered
+	// from the key behaves exactly like one delivered by the broadcast; an
+	// empty or corrupt payload names no runs and falls back to the admin
+	// default reason.
 	reason := "stopped_by_admin"
 	var req runCancelRequest
 	if err := json.Unmarshal([]byte(raw), &req); err == nil {
 		if req.Reason != "" {
 			reason = req.Reason
 		}
-		// A stop that names its runs targets exactly those runs. This is the
-		// authoritative case: it removes the cross-pod wall-clock comparison
-		// entirely, so skew can neither cancel a turn the admin never targeted
-		// nor discard a stop aimed at a still-live one. A run that is not
-		// named leaves the intent for the run that is.
 		if len(req.RunIDs) > 0 && runID != "" {
+			// A stop that names its runs targets exactly those runs. This is
+			// the authoritative case: it removes the cross-pod wall-clock
+			// comparison entirely, so skew can neither cancel a turn the admin
+			// never targeted nor discard a stop aimed at a still-live one.
 			if !containsString(req.RunIDs, runID) {
 				return false
 			}
-		} else {
-			// Unscoped intent: fall back to the session-scoped timestamp rule.
-			// Compare against the earliest live turn rather than only the run
-			// whose heartbeat noticed it, so a stop issued while an older run
-			// was live stays applicable when a newer run ticks first.
-			earliest := startedAt
-			if local := r.localRuns(sessionID); len(local) > 0 {
-				earliest = local[0].snapshot().StartedAt
-				for _, run := range local[1:] {
-					if runStarted := run.snapshot().StartedAt; runStarted.Before(earliest) {
-						earliest = runStarted
-					}
-				}
-			}
-			if !req.RequestedAt.IsZero() && req.RequestedAt.Before(earliest) {
-				// Stale intent from a turn that has already ended. It is left
-				// in place instead of deleted: the timestamp came from another
-				// pod, so this run starting later is not proof that no earlier
-				// run of the session is still live and still needs the stop.
-				// Ignoring it here makes it inert for this run, and Start's
-				// delete plus runCancelIntentTTL bound how long it lingers.
-				slog.Info("agent runs: ignoring stale cancel intent",
+		} else if !req.RequestedAt.IsZero() {
+			// Unscoped intent: compare against the earliest live turn rather
+			// than only the run whose heartbeat noticed it, so a stop issued
+			// while an older run was live stays applicable when a newer run
+			// ticks first.
+			if earliest, ok := r.earliestLocalRun(sessionID); ok && req.RequestedAt.Before(earliest) {
+				// The stop predates every live run of this session on this
+				// pod, so it was aimed at a turn that already ended. Delete it
+				// instead of leaving it to be re-read and logged on every
+				// heartbeat tick until it expires.
+				slog.Info("agent runs: discarding stale cancel intent",
 					"session_id", sessionID, "requested_at", req.RequestedAt,
 					"earliest_run_started_at", earliest)
+				r.clearCancelIntent(sessionID)
 				return false
 			}
 		}
 	}
 
-	if !r.onCancelIntent(sessionID, reason) {
+	if !r.onCancelIntent(sessionID, reason, req.RunIDs) {
 		return false
 	}
+	r.releaseCancelIntent(sessionID, req.RunIDs)
+	return true
+}
+
+// earliestLocalRun is the start time of the oldest live run of a session on
+// this pod: the turn an unscoped stop must predate to belong to a previous
+// turn. It reports false when this pod holds no run for the session, which a
+// heartbeat cannot see (it is running inside one of them), so the timestamp
+// rule always has the production evidence it needs.
+func (r *RunRegistry) earliestLocalRun(sessionID string) (time.Time, bool) {
+	local := r.localRuns(sessionID)
+	if len(local) == 0 {
+		return time.Time{}, false
+	}
+	earliest := local[0].snapshot().StartedAt
+	for _, run := range local[1:] {
+		if started := run.snapshot().StartedAt; started.Before(earliest) {
+			earliest = started
+		}
+	}
+	return earliest, true
+}
+
+// releaseCancelIntent deletes a delivered stop once it is spent. A scoped
+// intent is spent only when no run it names is still live: a stop that named
+// runs on several replicas must survive this pod cancelling its share, or the
+// replica holding the rest depends on the fire-and-forget broadcast — the exact
+// failure the intent exists to cover. The listing is the only view that spans
+// replicas, so when it degrades the key is kept and runCancelIntentTTL is the
+// fallback.
+func (r *RunRegistry) releaseCancelIntent(sessionID string, runIDs []string) {
+	if r.rdb == nil || sessionID == "" {
+		return
+	}
+	if len(runIDs) > 0 && !r.cancelIntentSpent(sessionID, runIDs) {
+		return
+	}
 	r.clearCancelIntent(sessionID)
+}
+
+// cancelIntentSpent reports whether every run a scoped intent names has been
+// transitioned. A run still readable in a non-cancelling state still needs the
+// stop, and a degraded listing cannot prove otherwise.
+func (r *RunRegistry) cancelIntentSpent(sessionID string, runIDs []string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), runRedisTimeout)
+	defer cancel()
+	entries, complete := r.list(ctx)
+	if !complete {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.SessionID != sessionID || entry.State == RunStateCancelling {
+			continue
+		}
+		if containsString(runIDs, entry.RunID) {
+			return false
+		}
+	}
 	return true
 }
 
@@ -457,8 +504,8 @@ func (e *Engine) wireRunCancelIntent() {
 	if e.runs == nil {
 		return
 	}
-	e.runs.onCancelIntent = func(sessionID, reason string) bool {
-		return e.CancelSessionRuns(sessionID, reason) > 0
+	e.runs.onCancelIntent = func(sessionID, reason string, runIDs []string) bool {
+		return e.cancelSessionRuns(sessionID, reason, runIDs) > 0
 	}
 }
 
@@ -472,8 +519,19 @@ func (r *RunRegistry) SetSessionState(sessionID string, state RunState) {
 // CancelSession cancels every local run of a session and reports how many this
 // call transitioned, so duplicate pub/sub deliveries are no-ops.
 func (r *RunRegistry) CancelSession(sessionID string) int {
+	return r.cancelRuns(sessionID, nil)
+}
+
+// cancelRuns cancels the local runs of a session that runIDs names, or every
+// local run when runIDs is empty. The scoping is what keeps a stop issued for
+// the runs an admin listed from cancelling a turn of the same session that
+// started afterwards on this replica.
+func (r *RunRegistry) cancelRuns(sessionID string, runIDs []string) int {
 	n := 0
 	for _, run := range r.localRuns(sessionID) {
+		if len(runIDs) > 0 && !containsString(runIDs, run.runID) {
+			continue
+		}
 		// A stop that lands just as a turn completes must not report the run as
 		// transitioned: finish() closes done but never sets cancelRequested, so
 		// the CAS below would otherwise relabel a finished turn "cancelled" and
@@ -511,10 +569,13 @@ func (r *RunRegistry) localRuns(sessionID string) []*localRun {
 // A Redis failure degrades the list to the runs owned by this pod (logged as a
 // warning) instead of returning nothing: an outage must not blank an admin view
 // that already has correct local snapshots. The degraded list can therefore
-// under-report runs owned by other pods; it never fabricates state.
-func (r *RunRegistry) List(ctx context.Context) ([]RunEntry, error) {
+// under-report runs owned by other pods; it never fabricates state, so there
+// is no error to report. A caller that must know whether the listing was
+// complete uses list directly — the admin stop path does, because narrowing a
+// stop to a partial listing would leave the run it targeted untouched.
+func (r *RunRegistry) List(ctx context.Context) []RunEntry {
 	entries, _ := r.list(ctx)
-	return entries, nil
+	return entries
 }
 
 // list is List plus whether the Redis half of the listing was readable. A
@@ -614,10 +675,18 @@ func containsString(values []string, want string) bool {
 // terminal stream event for attached clients. It returns how many runs this
 // call transitioned; duplicate pub/sub deliveries return 0.
 func (e *Engine) CancelSessionRuns(sessionID, reason string) int {
+	return e.cancelSessionRuns(sessionID, reason, nil)
+}
+
+// cancelSessionRuns is CancelSessionRuns narrowed to the runs runIDs names, or
+// every local run when runIDs is empty. The narrowed form is what applies a
+// stop that named its targets: the runs the admin listed transition, and a turn
+// of the same session that started afterwards does not.
+func (e *Engine) cancelSessionRuns(sessionID, reason string, runIDs []string) int {
 	if e.runs == nil {
 		return 0
 	}
-	n := e.runs.CancelSession(sessionID)
+	n := e.runs.cancelRuns(sessionID, runIDs)
 	if n > 0 {
 		if reason == "" {
 			reason = "stopped_by_admin"
@@ -682,10 +751,12 @@ func (e *Engine) StopSessionRun(ctx context.Context, sessionID, requestedBy stri
 		}
 	}
 
-	cancelled := e.CancelSessionRuns(sessionID, "stopped_by_admin")
+	cancelled := e.cancelSessionRuns(sessionID, "stopped_by_admin", runIDs)
 	if cancelled > 0 && e.runs != nil {
-		// This pod delivered the stop, so the durable intent is already spent.
-		e.runs.clearCancelIntent(sessionID)
+		// This pod applied its share of the stop. A scoped intent that also
+		// named runs on another replica is not spent until that replica
+		// transitions them, so releaseCancelIntent keeps it readable for them.
+		e.runs.releaseCancelIntent(sessionID, runIDs)
 	}
 	if persistErr != nil {
 		return cancelled, fmt.Errorf("persist admin stop: %w", persistErr)
@@ -694,8 +765,12 @@ func (e *Engine) StopSessionRun(ctx context.Context, sessionID, requestedBy stri
 }
 
 // RunRegistry exposes the live-run registry for callers that need to register
-// or inspect a turn outside ProcessMessage (tests and diagnostics). The
-// engine's own run lifecycle is unchanged.
+// or inspect a turn outside ProcessMessage. The admin-run handler tests are the
+// only such caller, and they need a live run in the very engine the server was
+// handed: Go compiles another package's _test.go files away, so a seam in
+// internal/api/export_test.go cannot reach e.runs, and this narrow accessor is
+// the alternative to dropping the handler-level coverage of a stop applied
+// while its durable write failed. The engine's own run lifecycle is unchanged.
 func (e *Engine) RunRegistry() *RunRegistry {
 	return e.runs
 }
@@ -712,11 +787,13 @@ func (e *Engine) ListRunsForStop(ctx context.Context) ([]RunEntry, bool) {
 }
 
 // ListRuns returns every live run visible through the registry (local + Redis).
-func (e *Engine) ListRuns(ctx context.Context) ([]RunEntry, error) {
+// A degraded listing falls back to this pod's runs rather than failing, so the
+// admin view keeps the snapshots it already has instead of going blank.
+func (e *Engine) ListRuns(ctx context.Context) []RunEntry {
 	if e.runs == nil {
 		// Empty, not nil: the admin endpoint serialises this straight to JSON,
 		// and a nil slice would render as null instead of [].
-		return []RunEntry{}, nil
+		return []RunEntry{}
 	}
 	return e.runs.List(ctx)
 }
@@ -800,10 +877,16 @@ func (e *Engine) pumpAdminCancels(ctx context.Context, channel <-chan *redis.Mes
 			if err := json.Unmarshal([]byte(msg.Payload), &req); err != nil || req.SessionID == "" {
 				continue
 			}
-			if n := e.CancelSessionRuns(req.SessionID, req.Reason); n > 0 && e.runs != nil {
-				// The broadcast delivered the stop, so the durable intent is
-				// spent; leaving it would re-cancel on a later heartbeat.
-				e.runs.clearCancelIntent(req.SessionID)
+			// The broadcast carries the same run IDs as the durable intent, so
+			// it cancels exactly the runs the admin listed: a turn that started
+			// on this pod after the stop is left alone. An unscoped payload
+			// (the admin's listing was degraded, so it could not name runs)
+			// stays session-scoped here; the durable intent's timestamp rule is
+			// what keeps that shape from catching a later turn.
+			if n := e.cancelSessionRuns(req.SessionID, req.Reason, req.RunIDs); n > 0 && e.runs != nil {
+				// The broadcast delivered this pod's share of the stop; the
+				// intent is spent once no run it names is still live.
+				e.runs.releaseCancelIntent(req.SessionID, req.RunIDs)
 			}
 		}
 	}

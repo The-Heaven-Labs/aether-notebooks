@@ -46,26 +46,22 @@ func TestEngineRunStatesFollowConfirmAndQuestion(t *testing.T) {
 	defer handle.Finish()
 
 	engine.SetToolConfirm("sess-state", make(chan ToolConfirmResult, 1))
-	runs, err := engine.ListRuns(context.Background())
-	require.NoError(t, err)
+	runs := engine.ListRuns(context.Background())
 	require.Len(t, runs, 1)
 	require.Equal(t, RunStateWaitingConfirmation, runs[0].State)
 
 	engine.ResolveToolConfirm("sess-state", true, "tool")
-	runs, err = engine.ListRuns(context.Background())
-	require.NoError(t, err)
+	runs = engine.ListRuns(context.Background())
 	require.Len(t, runs, 1)
 	require.Equal(t, RunStateRunning, runs[0].State)
 
 	engine.SetQuestionPending("sess-state", make(chan string, 1))
-	runs, err = engine.ListRuns(context.Background())
-	require.NoError(t, err)
+	runs = engine.ListRuns(context.Background())
 	require.Len(t, runs, 1)
 	require.Equal(t, RunStateWaitingAnswer, runs[0].State)
 
 	engine.ResolveQuestion("sess-state", "answer")
-	runs, err = engine.ListRuns(context.Background())
-	require.NoError(t, err)
+	runs = engine.ListRuns(context.Background())
 	require.Len(t, runs, 1)
 	require.Equal(t, RunStateRunning, runs[0].State)
 }
@@ -78,8 +74,7 @@ func TestEngineRunStatesFollowConfirmAndQuestion(t *testing.T) {
 func TestEngineRunMethodsDegradeWithoutRegistryOrStreams(t *testing.T) {
 	bare := &Engine{}
 
-	runs, err := bare.ListRuns(context.Background())
-	require.NoError(t, err)
+	runs := bare.ListRuns(context.Background())
 	require.Empty(t, runs)
 	require.NotNil(t, runs, "an empty list must serialise as [] rather than null")
 	require.Equal(t, 0, bare.CancelSessionRuns("sess-bare", "stopped_by_admin"))
@@ -231,12 +226,13 @@ func goroutineDump() string {
 }
 
 // publishAdminStop broadcasts an admin stop without touching any local registry,
-// exactly like another replica would.
-func publishAdminStop(t *testing.T, rdb *redis.Client, sessionID string) {
+// exactly like another replica would. runIDs are the runs the admin listed; none
+// means the stop could not name them.
+func publishAdminStop(t *testing.T, rdb *redis.Client, sessionID string, runIDs ...string) {
 	t.Helper()
 	payload, err := json.Marshal(runCancelRequest{
 		SessionID: sessionID, Reason: "stopped_by_admin",
-		RequestedBy: "tester", RequestedAt: time.Now().UTC(),
+		RunIDs: runIDs, RequestedBy: "tester", RequestedAt: time.Now().UTC(),
 	})
 	require.NoError(t, err)
 	require.NoError(t, rdb.Publish(context.Background(), runCancelTopic, payload).Err())
@@ -305,6 +301,45 @@ func TestEngineAdminCancelSubscriberStops(t *testing.T) {
 		}
 	}, 10*time.Second, 100*time.Millisecond,
 		"a restarted admin-cancel subscriber must consume broadcasts again")
+}
+
+// TestEngineAdminCancelBroadcastTargetsListedRuns covers the pub/sub half of
+// the scoping the durable intent already had: the broadcast carries the run IDs
+// the admin listed, so a turn of the same session that started on the receiving
+// pod after the stop is never cancelled by it. Without the scoping, the
+// broadcast cancelled every local run of the session — the carry-over race the
+// timestamp rule closes on the heartbeat path only.
+func TestEngineAdminCancelBroadcastTargetsListedRuns(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	sessionID := uniqueRunSession()
+	cleanupRunStreamKeys(t, rdb, sessionID)
+	cleanupCancelIntentKey(t, rdb, sessionID)
+
+	engine := &Engine{rdb: rdb, runs: NewRunRegistry(rdb), streams: NewStreamManager(rdb)}
+	engine.StartAdminCancelSubscriber(context.Background())
+	defer engine.StopAdminCancelSubscriber()
+
+	listed, listedCtx := engine.runs.Start(context.Background(), RunMeta{SessionID: sessionID, OrgID: "org-1"})
+	defer listed.Finish()
+	later, laterCtx := engine.runs.Start(context.Background(), RunMeta{SessionID: sessionID, OrgID: "org-1"})
+	defer later.Finish()
+
+	require.Eventually(t, func() bool {
+		// Retried because the subscription may not be established on the first
+		// publish (pub/sub has no replay); duplicate deliveries are no-ops.
+		publishAdminStop(t, rdb, sessionID, listed.run.runID)
+		select {
+		case <-listedCtx.Done():
+			return true
+		default:
+			return false
+		}
+	}, 10*time.Second, 100*time.Millisecond, "the run the stop named must be cancelled")
+
+	require.Never(t, func() bool {
+		return laterCtx.Err() != nil
+	}, 300*time.Millisecond, 20*time.Millisecond,
+		"a turn that started after the stop must not be cancelled by a scoped broadcast")
 }
 
 // TestEngineStopSessionRunReachesOtherReplica is the cross-replica path: replica

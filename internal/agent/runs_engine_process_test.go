@@ -51,8 +51,7 @@ func TestProcessMessageRegistersRunAndMaxTurns(t *testing.T) {
 		t.Fatal("ProcessMessage never reached the model")
 	}
 
-	runs, err := env.engine.ListRuns(context.Background())
-	require.NoError(t, err)
+	runs := env.engine.ListRuns(context.Background())
 	require.Len(t, runs, 1, "a running turn must be registered")
 	require.Equal(t, env.sessionID, runs[0].SessionID)
 	require.Equal(t, 1, runs[0].Turn)
@@ -66,7 +65,6 @@ func TestProcessMessageRegistersRunAndMaxTurns(t *testing.T) {
 		t.Fatal("ProcessMessage did not return after the run was cancelled")
 	}
 
-	runs, err = env.engine.ListRuns(context.Background())
-	require.NoError(t, err)
+	runs = env.engine.ListRuns(context.Background())
 	require.Empty(t, runs, "a returned turn must be removed from the registry")
 }
