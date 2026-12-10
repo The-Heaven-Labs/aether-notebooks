@@ -220,6 +220,76 @@ func TestRunRegistryHeartbeatRefreshesTTL(t *testing.T) {
 	require.True(t, persisted.UpdatedAt.After(persisted.StartedAt), "heartbeat must advance updated_at")
 }
 
+// TestRunRegistryCancellingRunStaysVisiblePastTTL pins the guarantee behind the
+// heartbeat's done-only stop: a run that is unwinding after a cancel keeps
+// refreshing its entry, so another replica still reads it as "cancelling"
+// instead of losing it to the TTL mid-unwind.
+func TestRunRegistryCancellingRunStaysVisiblePastTTL(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	shortenRunTimings(t, time.Second, 50*time.Millisecond, time.Second)
+
+	sessionID := uniqueRunSession()
+	reg := NewRunRegistry(rdb)
+	handle, runCtx := reg.Start(context.Background(), RunMeta{SessionID: sessionID, OrgID: "org-1"})
+	defer handle.Finish()
+	runID := runIDOf(handle)
+	cleanupRunKey(t, rdb, runID)
+	key := runKeyPrefix + runID
+
+	require.Equal(t, 1, reg.CancelSession(sessionID))
+	require.ErrorIs(t, runCtx.Err(), context.Canceled)
+
+	// Well past the TTL: without the heartbeat the key would be gone here.
+	time.Sleep(1500 * time.Millisecond)
+
+	payload, err := rdb.Get(context.Background(), key).Result()
+	require.NoError(t, err, "a cancelling run must stay visible past the entry TTL")
+	var persisted RunEntry
+	require.NoError(t, json.Unmarshal([]byte(payload), &persisted))
+	require.Equal(t, RunStateCancelling, persisted.State)
+
+	runs, err := NewRunRegistry(rdb).List(context.Background())
+	require.NoError(t, err)
+	entry, found := findRunEntry(runs, runID)
+	require.True(t, found, "another replica must still see the unwinding run")
+	require.Equal(t, RunStateCancelling, entry.State)
+}
+
+// TestRunRegistryFinishBoundsHeartbeatDrain pins the bound on the drain in
+// finish(): a heartbeat goroutine that returns without closing heartbeatDone
+// must not block every deferred Finish forever.
+func TestRunRegistryFinishBoundsHeartbeatDrain(t *testing.T) {
+	shortenRunTimings(t, time.Second, time.Minute, 50*time.Millisecond)
+
+	reg := NewRunRegistry(nil)
+	now := time.Now().UTC()
+	run := &localRun{
+		runID:         uuid.NewString(),
+		sessionID:     "sess-bounded-drain",
+		done:          make(chan struct{}),
+		cancel:        func() {},
+		heartbeatDone: make(chan struct{}), // never closed: the goroutine is gone
+	}
+	run.entry = RunEntry{
+		RunID: run.runID, SessionID: run.sessionID,
+		State: RunStateRunning, StateSince: now, StartedAt: now, UpdatedAt: now,
+	}
+	reg.mu.Lock()
+	reg.runs[run.runID] = run
+	reg.mu.Unlock()
+
+	start := time.Now()
+	reg.finish(run)
+	elapsed := time.Since(start)
+
+	require.Less(t, elapsed, time.Second,
+		"finish must bound its wait on heartbeatDone (waited %s)", elapsed)
+	reg.mu.RLock()
+	_, stillRegistered := reg.runs[run.runID]
+	reg.mu.RUnlock()
+	require.False(t, stillRegistered, "finish must unregister the run")
+}
+
 // TestRunRegistryFinishWinsOverConcurrentWrites is the resurrection guard: a
 // heartbeat tick or a setState racing Finish must never re-create the key that
 // Finish deleted.

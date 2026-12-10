@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -348,15 +347,7 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 				}
 				processing = false
 				mu.Unlock()
-				// Route the stop through the run registry too, so a user cancel
-				// shares the admin stop's lifecycle: the run is marked
-				// cancelling and a reason-bearing cancelled event reaches every
-				// attached client. Without a local run (an unregistered turn or a
-				// bare engine) fall back to the direct ack so the caller still
-				// stops waiting.
-				if s.agentEngine.CancelSessionRuns(currentSessionID, "stopped_by_user") == 0 {
-					safeSend(WSResponse{Type: "cancelled"})
-				}
+				safeSend(WSResponse{Type: "cancelled"})
 				continue
 			}
 
@@ -604,12 +595,7 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 					mu.Unlock()
 
 					if err != nil {
-						// A cancellation reaches here two ways: the per-message
-						// context (user cancel) or the child run context an admin
-						// stop cancels through the run registry. Checking only
-						// msgCtx would report an admin-stopped run to the client as
-						// an error right after its cancelled event.
-						if msgCtx.Err() == context.Canceled || errors.Is(err, context.Canceled) {
+						if msgCtx.Err() == context.Canceled {
 							return
 						}
 						slog.Error("ws: process message error", "session_id", sid, "error", err)

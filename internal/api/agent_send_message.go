@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -80,10 +79,7 @@ func (h *agentHandlers) handleSendMessage(w http.ResponseWriter, r *http.Request
 			func(agent.EngineEvent) {},
 		)
 		if err != nil {
-			// context.Canceled is a stop, not a failure — including the child run
-			// context an admin stop cancels through the run registry, which
-			// leaves ctx itself alive.
-			if ctx.Err() == context.Canceled || errors.Is(err, context.Canceled) {
+			if ctx.Err() == context.Canceled {
 				return
 			}
 			slog.Error("send message: agent processing failed", "session_id", sessionID, "error", err)
