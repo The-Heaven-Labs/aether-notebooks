@@ -21,6 +21,8 @@ identifying titles and counters.
   be a later feature on top of the same lifecycle hooks.
 - No per-tool kill switch. Cancellation is cooperative at the engine's next context check.
 - No new deployment dependency or configuration: the existing Redis and Postgres are reused.
+- No CLI subcommands in v1. The HTTP API is the surface; a `aether agents runs list|stop`
+  addition can follow without touching the backend.
 
 ## Why the current state cannot answer this
 
@@ -196,11 +198,6 @@ Authorizes the session's org, broadcasts the cancel, audits
 - `200 {"session_id":"...","state":"not_running"}` when it just finished.
 - `404` for an unknown or foreign-org session.
 - `403` for a non-admin.
-
-### CLI (small addition)
-
-`aether agents runs list|stop` mirroring the endpoints, following the CLI-first convention for
-API access.
 
 ## Frontend
 
