@@ -68,6 +68,9 @@ type Engine struct {
 	frontendURL             string
 	publicURL               string
 	streams                 *StreamManager
+	runs                    *RunRegistry
+	runCancelMu             sync.Mutex
+	runCancelCancel         context.CancelFunc
 }
 
 type ToolConfirmResult struct {
@@ -157,6 +160,9 @@ func (e *Engine) GetPageContext(sessionID string) *PageContextInfo {
 // same pod for confirm dialogs to work.
 func (e *Engine) SetToolConfirm(sessionID string, ch chan ToolConfirmResult) {
 	e.toolConfirmPending.Store(sessionID, ch)
+	if e.runs != nil {
+		e.runs.SetSessionState(sessionID, RunStateWaitingConfirmation)
+	}
 }
 
 func (e *Engine) ResolveToolConfirm(sessionID string, approved bool, toolName string) {
@@ -167,10 +173,16 @@ func (e *Engine) ResolveToolConfirm(sessionID string, approved bool, toolName st
 	if ch, ok := v.(chan ToolConfirmResult); ok {
 		ch <- ToolConfirmResult{Approved: approved, ToolName: toolName}
 	}
+	if e.runs != nil {
+		e.runs.SetSessionState(sessionID, RunStateRunning)
+	}
 }
 
 func (e *Engine) SetQuestionPending(sessionID string, ch chan string) {
 	e.questionPending.Store(sessionID, ch)
+	if e.runs != nil {
+		e.runs.SetSessionState(sessionID, RunStateWaitingAnswer)
+	}
 }
 
 func (e *Engine) ResolveQuestion(sessionID string, answer string) {
@@ -180,6 +192,9 @@ func (e *Engine) ResolveQuestion(sessionID string, answer string) {
 	}
 	if ch, ok := v.(chan string); ok {
 		ch <- answer
+	}
+	if e.runs != nil {
+		e.runs.SetSessionState(sessionID, RunStateRunning)
 	}
 }
 
@@ -272,6 +287,7 @@ func NewEngine(ctx context.Context, pool *pgxpool.Pool, rdb *redis.Client) *Engi
 		pool:               pool,
 		tokenCounter:       NewTokenCounter(),
 		streams:            NewStreamManager(rdb),
+		runs:               NewRunRegistry(rdb),
 		toolTimeoutDefault: DefaultToolTimeout,
 	}
 
@@ -485,6 +501,20 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 	if toolIDs != nil {
 		json.Unmarshal(toolIDs, &agent.ToolIDs)
 	}
+
+	maxTurnsForRun := 90
+	if agent.MaxTurns != nil && *agent.MaxTurns > 0 {
+		maxTurnsForRun = *agent.MaxTurns
+	}
+	runCtx, run := e.startRun(ctx, RunMeta{
+		SessionID: sessionID,
+		OrgID:     agent.OrgID,
+		AgentID:   agent.ID,
+		UserID:    session.UserID,
+		MaxTurns:  maxTurnsForRun,
+	})
+	defer run.Finish()
+	ctx = runCtx
 
 	mcpRows, err := e.pool.Query(ctx, `
 		SELECT ms.id, ms.org_id, ms.name, ms.type, ms.command, ms.args, ms.created_by, ms.created_at, ms.updated_at, ms.headers, ms.header_secrets
@@ -978,6 +1008,7 @@ func (e *Engine) ProcessMessage(ctx context.Context, sessionID string, userMessa
 	autoContinues := 0
 	var continuationPrefix strings.Builder
 	for turn := 0; turn < maxTurns; turn++ {
+		run.SetTurn(turn + 1)
 		turnStart := time.Now()
 		slog.Debug("engine: calling LLM", "session_id", sessionID, "turn", turn, "msgs", len(chatMsgs), "tools", len(toolsList))
 		chatMsgs = sanitizeChatMessages(chatMsgs)

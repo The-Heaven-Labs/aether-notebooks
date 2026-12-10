@@ -23,7 +23,10 @@ const (
 	RunStateCancelling          RunState = "cancelling"
 )
 
-const runKeyPrefix = "aether:agent:run:"
+const (
+	runKeyPrefix   = "aether:agent:run:"
+	runCancelTopic = "aether:agent:admin-cancel"
+)
 
 // Vars so tests can shorten them; production values are deliberately generous
 // against a GC pause or a slow heartbeat.
@@ -217,8 +220,13 @@ func (r *RunRegistry) finish(run *localRun) {
 		run.cancel()
 
 		// Wait out a heartbeat tick that is already writing, so no heartbeat
-		// write can land after the delete below.
-		<-run.heartbeatDone
+		// write can land after the delete below. The wait is bounded so a
+		// future early return in the heartbeat goroutine cannot make every
+		// deferred Finish block.
+		select {
+		case <-run.heartbeatDone:
+		case <-time.After(runRedisTimeout):
+		}
 
 		// Close the run under its write lock: a persist already holding the
 		// lock finishes first and is then deleted here, while a persist that
@@ -249,10 +257,11 @@ func (r *RunRegistry) heartbeat(ctx context.Context, run *localRun) {
 	}
 	ticker := time.NewTicker(runHeartbeatEvery)
 	defer ticker.Stop()
+	// Only run.done stops the heartbeat, never the run context: a cancelled run
+	// keeps refreshing its entry until Finish deletes it, so a turn that takes
+	// longer than the TTL to unwind still reads as "cancelling" on other pods.
 	for {
 		select {
-		case <-ctx.Done():
-			return
 		case <-run.done:
 			return
 		case <-ticker.C:
@@ -403,4 +412,125 @@ func (r *RunRegistry) listRedis(ctx context.Context) ([]RunEntry, error) {
 			return entries, nil
 		}
 	}
+}
+
+type runCancelRequest struct {
+	SessionID   string    `json:"session_id"`
+	Reason      string    `json:"reason"`
+	RequestedBy string    `json:"requested_by"`
+	RequestedAt time.Time `json:"requested_at"`
+}
+
+// CancelSessionRuns cancels every local run of a session and publishes a
+// terminal stream event for attached clients. It returns how many runs this
+// call transitioned; duplicate pub/sub deliveries return 0.
+func (e *Engine) CancelSessionRuns(sessionID, reason string) int {
+	if e.runs == nil {
+		return 0
+	}
+	n := e.runs.CancelSession(sessionID)
+	if n > 0 {
+		if reason == "" {
+			reason = "stopped_by_admin"
+		}
+		e.PublishSessionEvent(sessionID, map[string]any{"type": "cancelled", "reason": reason})
+	}
+	return n
+}
+
+// StopSessionRun broadcasts an admin stop so the replica holding the run
+// cancels it, then cancels locally as the no-Redis fallback.
+func (e *Engine) StopSessionRun(ctx context.Context, sessionID, requestedBy string) int {
+	if e.rdb != nil {
+		payload, err := json.Marshal(runCancelRequest{
+			SessionID: sessionID, Reason: "stopped_by_admin",
+			RequestedBy: requestedBy, RequestedAt: time.Now().UTC(),
+		})
+		if err == nil {
+			if err := e.rdb.Publish(ctx, runCancelTopic, payload).Err(); err != nil {
+				slog.Warn("agent runs: publish admin cancel", "session_id", sessionID, "error", err)
+			}
+		}
+	}
+	return e.CancelSessionRuns(sessionID, "stopped_by_admin")
+}
+
+// ListRuns returns every live run visible through the registry (local + Redis).
+func (e *Engine) ListRuns(ctx context.Context) ([]RunEntry, error) {
+	if e.runs == nil {
+		return nil, nil
+	}
+	return e.runs.List(ctx)
+}
+
+// StartAdminCancelSubscriber subscribes this process to admin stops. Safe to
+// call more than once; only the first call starts a loop.
+func (e *Engine) StartAdminCancelSubscriber(ctx context.Context) {
+	if e.rdb == nil {
+		return
+	}
+	e.runCancelMu.Lock()
+	defer e.runCancelMu.Unlock()
+	if e.runCancelCancel != nil {
+		return
+	}
+	subCtx, cancel := context.WithCancel(ctx)
+	e.runCancelCancel = cancel
+	go e.adminCancelLoop(subCtx)
+}
+
+// StopAdminCancelSubscriber stops the admin-stop loop (called from Server.Close).
+func (e *Engine) StopAdminCancelSubscriber() {
+	e.runCancelMu.Lock()
+	cancel := e.runCancelCancel
+	e.runCancelCancel = nil
+	e.runCancelMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (e *Engine) adminCancelLoop(ctx context.Context) {
+	backoff := time.Second
+	for {
+		pubsub := e.rdb.Subscribe(ctx, runCancelTopic)
+		if _, err := pubsub.ReceiveTimeout(ctx, runRedisTimeout); err != nil {
+			pubsub.Close()
+			if ctx.Err() != nil {
+				return
+			}
+			slog.Warn("agent runs: subscribe failed", "retry_in", backoff, "error", err)
+			if !sleepCtx(ctx, backoff) {
+				return
+			}
+			backoff = min(backoff*2, 30*time.Second)
+			continue
+		}
+		backoff = time.Second
+		channel := pubsub.Channel()
+		for msg := range channel {
+			var req runCancelRequest
+			if err := json.Unmarshal([]byte(msg.Payload), &req); err != nil || req.SessionID == "" {
+				continue
+			}
+			e.CancelSessionRuns(req.SessionID, req.Reason)
+		}
+		pubsub.Close()
+		if ctx.Err() != nil {
+			return
+		}
+		if !sleepCtx(ctx, time.Second) {
+			return
+		}
+	}
+}
+
+// startRun registers the turn and returns its cancelable context. A nil
+// registry (bare test engines) transparently degrades to the caller's context.
+func (e *Engine) startRun(parent context.Context, meta RunMeta) (context.Context, *RunHandle) {
+	if e.runs == nil {
+		return parent, nil
+	}
+	handle, ctx := e.runs.Start(parent, meta)
+	return ctx, handle
 }
