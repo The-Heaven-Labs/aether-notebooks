@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 	"github.com/the-heaven-labs/aether/internal/agent"
 	"github.com/the-heaven-labs/aether/internal/api"
@@ -223,6 +224,66 @@ func TestAdminAgentRunsStopPersistsDurableIntent(t *testing.T) {
 	exists, err := rdb.Exists(context.Background(), key).Result()
 	require.NoError(t, err)
 	require.Equal(t, int64(1), exists, "the stop must survive a lost broadcast")
+
+	// The intent names the runs the admin saw, so the owning pod applies it to
+	// exactly those turns instead of guessing from cross-pod wall clocks.
+	raw, err := rdb.Get(context.Background(), key).Result()
+	require.NoError(t, err)
+	var payload struct {
+		RunIDs []string `json:"run_ids"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &payload))
+	listed, err := agent.NewRunRegistry(rdb).List(context.Background())
+	require.NoError(t, err)
+	var listedRunID string
+	for _, entry := range listed {
+		if entry.SessionID == f.sessionID {
+			listedRunID = entry.RunID
+		}
+	}
+	require.NotEmpty(t, listedRunID, "the fixture's run must be visible in the listing")
+	require.Contains(t, payload.RunIDs, listedRunID,
+		"the stop must target the runs the admin listed, not any later turn")
+}
+
+// TestAdminAgentRunsStopAuditsAppliedLocalCancelOn503 pins the degraded path
+// end to end: the durable write fails (the registry's Redis client points at a
+// dead address), this pod still cancels the run it holds, and the handler must
+// answer 503 while writing the audit row for the stop it applied — the exact
+// combination the response/audit decision guards.
+func TestAdminAgentRunsStopAuditsAppliedLocalCancelOn503(t *testing.T) {
+	f := setupRunsFixture(t)
+
+	// Nothing listens on port 1, so the intent SET fails fast and delivery is
+	// reported as failed while the local cancel still applies.
+	rdb := redis.NewClient(&redis.Options{
+		Addr:                  "127.0.0.1:1",
+		DialTimeout:           100 * time.Millisecond,
+		MaxRetries:            -1,
+		ContextTimeoutEnabled: true,
+	})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	engine := agent.NewEngine(context.Background(), f.srv.DB().Pool, rdb)
+	handle, runCtx := engine.RunRegistry().Start(context.Background(), agent.RunMeta{
+		SessionID: f.sessionID, OrgID: f.orgID, AgentID: f.agentID, UserID: f.userID, MaxTurns: 90,
+	})
+	t.Cleanup(handle.Finish)
+	f.srv.SetAgentEngineForTest(engine)
+
+	rec, _ := doRunsRequest(t, f.srv, "POST", "/api/v1/admin/agent-runs/"+f.sessionID+"/stop", f.token)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.ErrorIs(t, runCtx.Err(), context.Canceled, "the run this pod holds must still stop")
+
+	var action, auditOrgID, auditUserID, metadata string
+	require.NoError(t, f.srv.DB().Pool.QueryRow(context.Background(),
+		`SELECT action, org_id, user_id, metadata::text FROM audit_logs WHERE resource_id = $1 ORDER BY created_at DESC LIMIT 1`,
+		f.sessionID).Scan(&action, &auditOrgID, &auditUserID, &metadata))
+	require.Equal(t, "agent_run.admin_stop", action)
+	require.Equal(t, f.orgID, auditOrgID, "the audit row must carry the session's org")
+	require.Equal(t, f.userID, auditUserID, "the audit row must blame the acting admin")
+	require.Contains(t, metadata, `"delivered": false`)
+	require.Contains(t, metadata, `"runs_cancelled": 1`)
 }
 
 func TestAdminAgentRunsListRejectsUnauthenticated(t *testing.T) {

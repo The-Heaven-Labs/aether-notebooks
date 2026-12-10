@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sort"
 	"time"
@@ -284,32 +285,56 @@ func (s *Server) handleAdminStopAgentRun(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	entries, err := s.agentEngine.ListRuns(r.Context())
-	if err != nil {
-		// Defensive only: ListRuns degrades to this pod's runs on a Redis
-		// failure and never returns an error today. Kept so the handler cannot
-		// silently ignore one if that contract ever changes.
-		writeError(w, http.StatusInternalServerError, "failed to list runs")
-		return
-	}
+	entries, complete := s.agentEngine.ListRunsForStop(r.Context())
 	active := 0
+	runIDs := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if entry.SessionID == sessionID {
 			active++
+			runIDs = append(runIDs, entry.RunID)
 		}
 	}
+	if !complete {
+		// The listing is this pod's runs only. Naming them would exclude the
+		// turn the admin actually targeted on another replica, so leave the
+		// intent unscoped and let the timestamp rule guard it.
+		runIDs = nil
+	}
 
-	cancelled, stopErr := s.agentEngine.StopSessionRun(r.Context(), sessionID, claims.UserID)
+	cancelled, stopErr := s.agentEngine.StopSessionRun(r.Context(), sessionID, claims.UserID, runIDs...)
 
 	// A stop this pod applied is auditable even when the durable write failed:
 	// the run is stopping and its clients were told, so the audit row must not
 	// depend on the delivery outcome. The response state follows the same rule.
-	state, stopped := adminStopOutcome(cancelled, stopErr == nil, active)
-	if stopped {
-		s.audit.Log(r.Context(), audit.Entry{
+	//
+	// active can under-count on a degraded Redis: ListRuns falls back to this
+	// pod's runs, so a stop this pod did not apply and did not list reports
+	// "not_running" without an audit row even though the persisted intent may
+	// still stop a remote run. The handler has no evidence of that run, so it
+	// must not claim one; the metadata on the rows it does write (delivered,
+	// runs_cancelled, active_runs) keeps the two paths distinguishable.
+	applied := adminStopOutcome(cancelled, stopErr == nil, active)
+	state := "not_running"
+	if applied {
+		state = "cancelling"
+	}
+	if applied {
+		// Detached and bounded: the stop has already been applied, so a client
+		// that hung up mid-request must not also lose the audit row. The write
+		// is synchronous so a failure is logged instead of silently dropped.
+		auditCtx, auditCancel := context.WithTimeout(context.WithoutCancel(r.Context()), adminStopAuditTimeout)
+		defer auditCancel()
+		if err := s.audit.Log(auditCtx, audit.Entry{
 			OrgID: orgID, UserID: claims.UserID,
 			Action: "agent_run.admin_stop", ResourceType: "agent_session", ResourceID: sessionID,
-		})
+			Metadata: map[string]any{
+				"delivered":      stopErr == nil,
+				"runs_cancelled": cancelled,
+				"active_runs":    active,
+			},
+		}); err != nil {
+			slog.Warn("admin agent run stop: write audit", "session_id", sessionID, "error", err)
+		}
 	}
 	if stopErr != nil {
 		// The stop could not be persisted, so it may never reach the replica
@@ -325,14 +350,17 @@ func (s *Server) handleAdminStopAgentRun(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-// adminStopOutcome decides what a stop reports and whether it must be audited.
+// adminStopAuditTimeout bounds the detached audit write so a degraded database
+// cannot extend the stop response indefinitely now that the row no longer
+// shares the request's lifetime.
+const adminStopAuditTimeout = 2 * time.Second
+
+// adminStopOutcome reports whether the stop was applied from the caller's
+// point of view and must therefore be audited and answered as "cancelling".
 // active is the pre-stop count of listed runs for the session and delivered
 // says whether the durable write and broadcast succeeded. A cancel this pod
 // applied counts even when delivery failed — the turn is stopping locally — so
 // a degraded Redis cannot hide an applied stop from the audit log.
-func adminStopOutcome(cancelled int, delivered bool, active int) (state string, audit bool) {
-	if cancelled > 0 || (delivered && active > 0) {
-		return "cancelling", true
-	}
-	return "not_running", false
+func adminStopOutcome(cancelled int, delivered bool, active int) bool {
+	return cancelled > 0 || (delivered && active > 0)
 }

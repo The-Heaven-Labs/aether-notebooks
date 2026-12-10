@@ -420,9 +420,11 @@ func TestRunRegistryListSkipsMalformedEntry(t *testing.T) {
 // TestRunRegistryConsumeCancelIntentCarriesReasonAndDropsStaleStop pins the
 // durable-stop payload contract: the stored reason reaches the cancel callback
 // instead of a hardcoded one, and an intent requested before the run started
-// (Start's DEL losing the race with the stop's SET) is dropped instead of
-// cancelling a turn the admin never targeted. Payloads with no usable timestamp
-// stay applicable and fall back to the admin reason.
+// (Start's DEL losing the race with the stop's SET) is ignored for this run
+// instead of cancelling a turn the admin never targeted. The intent is not
+// deleted because a stop is session-scoped: another run that started earlier
+// may still be live and still need it. Payloads with no usable timestamp stay
+// applicable and fall back to the admin reason.
 func TestRunRegistryConsumeCancelIntentCarriesReasonAndDropsStaleStop(t *testing.T) {
 	rdb := newRunsRedisClient(t)
 	sessionID := uniqueRunSession()
@@ -450,35 +452,120 @@ func TestRunRegistryConsumeCancelIntentCarriesReasonAndDropsStaleStop(t *testing
 		return n > 0
 	}
 
-	require.False(t, reg.consumeCancelIntent(sessionID, startedAt), "no intent means nothing to consume")
+	require.False(t, reg.consumeCancelIntent(sessionID, startedAt, ""), "no intent means nothing to consume")
 
 	// Requested before Start: the intent belongs to the previous turn.
 	write(runCancelRequest{
 		SessionID: sessionID, Reason: "stopped_by_admin",
 		RequestedAt: startedAt.Add(-time.Second),
 	})
-	require.False(t, reg.consumeCancelIntent(sessionID, startedAt))
+	require.False(t, reg.consumeCancelIntent(sessionID, startedAt, ""))
 	require.Empty(t, reasons, "a pre-start intent must not cancel the new turn")
-	require.False(t, intentExists(), "a stale intent must be dropped")
+	require.True(t, intentExists(),
+		"a stale intent must be left readable: another live run of the session may still need it")
 
 	// Requested after Start: applies, and the stored reason reaches the engine.
 	write(runCancelRequest{
 		SessionID: sessionID, Reason: "stopped_by_user",
 		RequestedAt: startedAt.Add(time.Second),
 	})
-	require.True(t, reg.consumeCancelIntent(sessionID, startedAt))
+	require.True(t, reg.consumeCancelIntent(sessionID, startedAt, ""))
 	require.Equal(t, []string{"stopped_by_user"}, reasons)
 	require.False(t, intentExists(), "a delivered intent must be consumed")
 
 	// A corrupt payload has no timestamp: it stays applicable with the default.
 	require.NoError(t, rdb.Set(context.Background(), key, "not-json", runCancelIntentTTL).Err())
-	require.True(t, reg.consumeCancelIntent(sessionID, startedAt))
+	require.True(t, reg.consumeCancelIntent(sessionID, startedAt, ""))
 	require.Equal(t, []string{"stopped_by_user", "stopped_by_admin"}, reasons)
 
 	// A zero timestamp (older payload shape) is applicable too.
 	write(runCancelRequest{SessionID: sessionID})
-	require.True(t, reg.consumeCancelIntent(sessionID, startedAt))
+	require.True(t, reg.consumeCancelIntent(sessionID, startedAt, ""))
 	require.Equal(t, []string{"stopped_by_user", "stopped_by_admin", "stopped_by_admin"}, reasons)
+}
+
+// TestRunRegistryCancelIntentUsesEarliestLocalRun pins the session-scoped
+// freshness rule behind the concurrent-turn scenario: run A live since t0, an
+// admin stop at t1, run B started at t2. If B's heartbeat reads the intent
+// first, comparing only against B's StartedAt would call the stop stale and
+// leave A running. The comparison uses the earliest local run instead, so the
+// stop still applies.
+func TestRunRegistryCancelIntentUsesEarliestLocalRun(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	sessionID := uniqueRunSession()
+	cleanupCancelIntentKey(t, rdb, sessionID)
+	reg := NewRunRegistry(rdb)
+
+	older, _ := reg.Start(context.Background(), RunMeta{SessionID: sessionID, OrgID: "org-1"})
+	defer older.Finish()
+	newer, _ := reg.Start(context.Background(), RunMeta{SessionID: sessionID, OrgID: "org-1"})
+	defer newer.Finish()
+
+	// Deterministic ordering: the newer run starts two seconds after the older.
+	olderStart := older.run.snapshot().StartedAt
+	newerStart := olderStart.Add(2 * time.Second)
+	newer.run.mu.Lock()
+	newer.run.entry.StartedAt = newerStart
+	newer.run.mu.Unlock()
+
+	var reasons []string
+	reg.onCancelIntent = func(_ string, reason string) bool {
+		reasons = append(reasons, reason)
+		return true
+	}
+	payload, err := json.Marshal(runCancelRequest{
+		SessionID: sessionID, Reason: "stopped_by_admin",
+		RequestedAt: olderStart.Add(time.Second),
+	})
+	require.NoError(t, err)
+	require.NoError(t, rdb.Set(context.Background(), runCancelIntentPrefix+sessionID, payload, runCancelIntentTTL).Err())
+
+	require.True(t, reg.consumeCancelIntent(sessionID, newerStart, ""),
+		"a stop requested while the older run was live must still apply")
+	require.Equal(t, []string{"stopped_by_admin"}, reasons)
+}
+
+// TestRunRegistryCancelIntentTargetsListedRuns pins the authoritative scoping
+// that replaces the wall-clock heuristic when the stop names its runs: a run
+// the admin never listed is not cancelled even if a skewed clock makes the
+// request look newer, while a named run is cancelled even if the clock makes
+// the request look older than its start.
+func TestRunRegistryCancelIntentTargetsListedRuns(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	sessionID := uniqueRunSession()
+	cleanupCancelIntentKey(t, rdb, sessionID)
+	reg := NewRunRegistry(rdb)
+	var reasons []string
+	reg.onCancelIntent = func(_ string, reason string) bool {
+		reasons = append(reasons, reason)
+		return true
+	}
+
+	startedAt := time.Now().UTC()
+	named, unnamed := uuid.NewString(), uuid.NewString()
+	key := runCancelIntentPrefix + sessionID
+	write := func(requestedAt time.Time) {
+		t.Helper()
+		payload, err := json.Marshal(runCancelRequest{
+			SessionID: sessionID, Reason: "stopped_by_admin",
+			RunIDs: []string{named}, RequestedAt: requestedAt,
+		})
+		require.NoError(t, err)
+		require.NoError(t, rdb.Set(context.Background(), key, payload, runCancelIntentTTL).Err())
+	}
+
+	write(startedAt.Add(time.Hour))
+	require.False(t, reg.consumeCancelIntent(sessionID, startedAt, unnamed),
+		"a run the stop did not name must not be cancelled")
+	require.Empty(t, reasons)
+	exists, err := rdb.Exists(context.Background(), key).Result()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), exists, "the intent must stay for the run it names")
+
+	write(startedAt.Add(-time.Hour))
+	require.True(t, reg.consumeCancelIntent(sessionID, startedAt, named),
+		"an explicitly named run is targeted regardless of the timestamp")
+	require.Equal(t, []string{"stopped_by_admin"}, reasons)
 }
 
 func TestRunHandleNilSafe(t *testing.T) {
