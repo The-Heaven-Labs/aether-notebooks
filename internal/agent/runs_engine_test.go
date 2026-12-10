@@ -81,7 +81,9 @@ func TestEngineRunMethodsDegradeWithoutRegistryOrStreams(t *testing.T) {
 	require.Empty(t, runs)
 	require.NotNil(t, runs, "an empty list must serialise as [] rather than null")
 	require.Equal(t, 0, bare.CancelSessionRuns("sess-bare", "stopped_by_admin"))
-	require.Equal(t, 0, bare.StopSessionRun(context.Background(), "sess-bare", "tester"))
+	bareCancelled, bareErr := bare.StopSessionRun(context.Background(), "sess-bare", "tester")
+	require.Zero(t, bareCancelled)
+	require.NoError(t, bareErr, "the no-Redis path is local-only and cannot fail")
 
 	handle, runCtx := bare.startRun(context.Background(), RunMeta{SessionID: "sess-bare"})
 	require.Nil(t, handle)
@@ -96,9 +98,10 @@ func TestEngineRunMethodsDegradeWithoutRegistryOrStreams(t *testing.T) {
 	require.ErrorIs(t, cancelCtx.Err(), context.Canceled)
 }
 
-// TestEngineStopSessionRunCancelsLocallyWhenPublishFails covers the no-Redis
-// (and degraded-Redis) fallback: the broadcast may fail, but the replica that
-// holds the run must still stop it and tell its attached clients.
+// TestEngineStopSessionRunCancelsLocallyWhenPublishFails covers the degraded
+// Redis fallback: neither the intent key nor the broadcast can be written, so
+// the call must report the failure (the handler answers 503) while the replica
+// that holds the run still stops it and tells its attached clients.
 func TestEngineStopSessionRunCancelsLocallyWhenPublishFails(t *testing.T) {
 	// Nothing listens on port 1, so the publish fails fast.
 	rdb := redis.NewClient(&redis.Options{
@@ -115,7 +118,9 @@ func TestEngineStopSessionRunCancelsLocallyWhenPublishFails(t *testing.T) {
 	sub, unsub := engine.SubscribeSession(sessionID, 8, true)
 	defer unsub()
 
-	require.Equal(t, 1, engine.StopSessionRun(context.Background(), sessionID, "tester"))
+	cancelled, err := engine.StopSessionRun(context.Background(), sessionID, "tester")
+	require.Error(t, err, "an unpersisted stop must not be reported as delivered")
+	require.Equal(t, 1, cancelled, "this pod still stops the run it holds")
 	require.ErrorIs(t, runCtx.Err(), context.Canceled)
 
 	select {
@@ -238,11 +243,13 @@ func TestEngineStopSessionRunReachesOtherReplica(t *testing.T) {
 
 	// A holds no run, so its own registry transitions nothing; the run lives on
 	// B and only the broadcast can stop it.
-	require.Equal(t, 0, engineA.StopSessionRun(context.Background(), sessionID, "tester"))
+	stopped, err := engineA.StopSessionRun(context.Background(), sessionID, "tester")
+	require.NoError(t, err)
+	require.Equal(t, 0, stopped)
 	require.Eventually(t, func() bool {
 		// Retried because B's subscription may not be established on the first
 		// publish (pub/sub has no replay); duplicate deliveries are no-ops.
-		engineA.StopSessionRun(context.Background(), sessionID, "tester")
+		_, _ = engineA.StopSessionRun(context.Background(), sessionID, "tester")
 		select {
 		case <-runCtx.Done():
 			return true
@@ -261,4 +268,73 @@ func TestEngineStopSessionRunReachesOtherReplica(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for the cancelled stream event")
 	}
+}
+
+// TestRunStopIsDurableThroughCancelIntent pins the carry-over fix: the pub/sub
+// broadcast is fire-and-forget, so a stop must survive a subscriber that never
+// sees it. Replica A (which holds no run) writes the intent key; replica B —
+// whose admin-cancel subscriber is deliberately never started — picks the
+// intent up on its heartbeat, stops the run, and consumes the key.
+func TestRunStopIsDurableThroughCancelIntent(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	shortenRunTimings(t, 30*time.Second, 50*time.Millisecond, time.Second)
+	sessionID := uniqueRunSession()
+	cleanupRunStreamKeys(t, rdb, sessionID)
+	cleanupCancelIntentKey(t, rdb, sessionID)
+
+	engineA := &Engine{rdb: rdb, runs: NewRunRegistry(rdb), streams: NewStreamManager(rdb)}
+	engineB := &Engine{rdb: rdb, runs: NewRunRegistry(rdb), streams: NewStreamManager(rdb)}
+	engineB.wireRunCancelIntent()
+
+	handleB, runCtx := engineB.runs.Start(context.Background(), RunMeta{SessionID: sessionID, OrgID: "org-1"})
+	defer handleB.Finish()
+
+	// No StartAdminCancelSubscriber call anywhere in this test.
+	cancelled, err := engineA.StopSessionRun(context.Background(), sessionID, "tester")
+	require.NoError(t, err)
+	require.Zero(t, cancelled, "A holds no run to cancel locally")
+
+	require.Eventually(t, func() bool {
+		select {
+		case <-runCtx.Done():
+			return true
+		default:
+			return false
+		}
+	}, 5*time.Second, 20*time.Millisecond,
+		"the owning replica's heartbeat must apply the persisted stop")
+
+	require.Eventually(t, func() bool {
+		exists, err := rdb.Exists(context.Background(), runCancelIntentPrefix+sessionID).Result()
+		return err == nil && exists == 0
+	}, 5*time.Second, 20*time.Millisecond,
+		"a delivered stop must consume the intent key")
+}
+
+// TestRunRegistryStartClearsStaleCancelIntent pins the other half: an intent
+// left behind by a previous turn (the pod that owned it died mid-stop) must not
+// cancel the next turn of the same session.
+func TestRunRegistryStartClearsStaleCancelIntent(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	shortenRunTimings(t, 30*time.Second, 20*time.Millisecond, time.Second)
+	sessionID := uniqueRunSession()
+	ctx := context.Background()
+	cleanupCancelIntentKey(t, rdb, sessionID)
+
+	require.NoError(t, rdb.Set(ctx, runCancelIntentPrefix+sessionID, `{"session_id":"`+sessionID+`"}`, runCancelIntentTTL).Err())
+
+	engine := &Engine{rdb: rdb, runs: NewRunRegistry(rdb), streams: NewStreamManager(rdb)}
+	engine.wireRunCancelIntent()
+
+	handle, runCtx := engine.runs.Start(ctx, RunMeta{SessionID: sessionID, OrgID: "org-1"})
+	defer handle.Finish()
+
+	exists, err := rdb.Exists(ctx, runCancelIntentPrefix+sessionID).Result()
+	require.NoError(t, err)
+	require.Zero(t, exists, "Start must drop a stop aimed at a previous turn")
+
+	require.Never(t, func() bool {
+		return runCtx.Err() != nil
+	}, 300*time.Millisecond, 20*time.Millisecond,
+		"a stale intent must never cancel the next turn")
 }

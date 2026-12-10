@@ -291,6 +291,10 @@ func NewEngine(ctx context.Context, pool *pgxpool.Pool, rdb *redis.Client) *Engi
 		toolTimeoutDefault: DefaultToolTimeout,
 	}
 
+	// Wired before the engine is served any request: the heartbeat applies a
+	// durable admin stop through the same cancel path the broadcast uses.
+	engine.wireRunCancelIntent()
+
 	registerBuiltinTools(engine, pool)
 
 	// Seed built-in tools for all orgs

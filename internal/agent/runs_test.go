@@ -107,6 +107,17 @@ func newRunsRedisClient(t *testing.T) *redis.Client {
 	return rdb
 }
 
+// cleanupCancelIntentKey removes a durable stop when the test ends, so a
+// failing assertion cannot leak an intent into the next test.
+func cleanupCancelIntentKey(t *testing.T, rdb *redis.Client, sessionID string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = rdb.Del(ctx, runCancelIntentPrefix+sessionID).Err()
+	})
+}
+
 // uniqueRunSession returns a session id no other test or replica uses, so
 // assertions never depend on the shared run keyspace being empty.
 func uniqueRunSession() string {
