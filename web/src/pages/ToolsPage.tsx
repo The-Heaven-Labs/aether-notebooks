@@ -267,6 +267,7 @@ export function ToolsPage() {
         ) : (
           <StyledTable
             headers={['Name', 'Type', 'Description', 'Status', <RowActionsHeader />]}
+            colWidths={['20%', '11%', '35%', '14%', '20%']}
             headerClassNames={[undefined, undefined, undefined, undefined, 'row-actions-header']}
           >
             {[...tools].sort((a, b) => {
@@ -280,14 +281,18 @@ export function ToolsPage() {
               const test = testResult?.id === t.id ? testResult : null
               return (
                 <tr key={t.id} style={rowStyle} className="favorite-host">
-                  <td style={cellStyle}><strong>{t.name}</strong></td>
+                  <td style={cellStyle}><strong style={styles.truncate} title={t.name}>{t.name}</strong></td>
                   <td style={cellStyle}>
                     <span style={styles.typeBadge}>
                       <span style={{ width: 6, height: 6, borderRadius: '50%', background: TYPE_COLORS[t.type], flexShrink: 0 }} aria-hidden="true" />
                       {t.type.replace('_', ' ')}
                     </span>
                   </td>
-                  <td style={cellStyle}><span style={{ color: 'var(--text-secondary)', fontSize: 13 }}>{t.description || '—'}</span></td>
+                  <td style={cellStyle}>
+                    <span style={{ ...styles.truncate, color: 'var(--text-secondary)', fontSize: 13 }} title={t.description || undefined}>
+                      {t.description || '—'}
+                    </span>
+                  </td>
                   <td style={cellStyle}>
                     {t.type === 'builtin' ? (
                       <span style={{ fontSize: 11, color: 'var(--text-muted)', fontStyle: 'italic' }}>Built-in</span>
@@ -494,4 +499,7 @@ const styles: Record<string, React.CSSProperties> = {
   secondaryBtn: { padding: '6px 16px', background: 'none', border: '1px solid var(--border)', borderRadius: 4, fontSize: 13, cursor: 'pointer', color: 'var(--text-secondary)' },
   newBtn: { padding: '7px 16px', background: 'var(--button-primary-bg)', color: 'var(--button-primary-text)', border: 'none', borderRadius: 4, fontSize: 13, fontWeight: 600, cursor: 'pointer' },
   typeBadge: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 600, padding: '2px 10px', borderRadius: 4, border: '1px solid var(--border-light)', background: 'var(--bg-primary)', color: 'var(--text-secondary)', textTransform: 'capitalize' as const },
+  // Fixed-column table: long names/descriptions truncate instead of widening the
+  // table into a horizontal scrollbar (the full value stays in the title).
+  truncate: { display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const },
 }

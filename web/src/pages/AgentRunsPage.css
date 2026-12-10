@@ -1,0 +1,31 @@
+.agent-run-row:hover {
+  background: var(--bg-secondary);
+}
+
+.agent-run-stop:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.agent-run-stop:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.agent-run-stop:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.agent-run-actions {
+  text-align: right;
+}
+
+.live-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  flex-shrink: 0;
+}

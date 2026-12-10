@@ -4,6 +4,7 @@ import { RefreshCw, BarChart3 } from 'lucide-react'
 import { api } from '../api/client'
 import { useAuth } from '../hooks/useAuth'
 import { AppShell } from '../components/AppShell'
+import '../components/StyledTable.css'
 import { EmptyState } from '../components/EmptyState'
 import { SectionHeader } from '../components/SectionHeader'
 import { ErrorBanner } from '../components/ErrorBanner'
@@ -211,7 +212,7 @@ export function StatsPage() {
         <div style={styles.card}>
           <div style={styles.cardTitle}>Agents</div>
           <div style={styles.tableWrap}>
-            <table style={styles.table}>
+            <table className="aether-styled-table" style={styles.table}>
               <thead>
                 <tr>
                   <th style={styles.th}><SortHeader label="Agent" sortCol={sortCol} sortDir={sortDir} onSort={handleSort} /></th>
@@ -231,15 +232,15 @@ export function StatsPage() {
                   const cell = (kind?: React.CSSProperties): React.CSSProperties => ({ ...styles.td, ...kind, ...(isLast ? styles.tdLast : {}) })
                   return (
                     <tr key={a.agent_id} title="Filter to this agent" onClick={() => setAgentFilter(a.agent_id)} style={{ cursor: 'pointer' }}>
-                      <td style={cell(styles.tdName)}>{a.agent_name}</td>
-                      {showUserCol && <td style={cell(styles.tdUser)}>{a.user_email || a.user_name}</td>}
-                      <td style={cell(styles.tdNum)}>{a.sessions.toLocaleString('en-US')}</td>
-                      <td style={cell(styles.tdNum)}>{a.messages.toLocaleString('en-US')}</td>
-                      <td style={cell(styles.tdNum)}>{formatTokens(a.tokensIn)}</td>
-                      <td style={cell(styles.tdNum)}>{formatTokens(a.tokensOut)}</td>
-                      <td style={cell(styles.tdNum)}>{formatTokens(a.tokensSubagent)}</td>
-                      <td style={cell(styles.tdNum)}>{a.avgDurationMs.toLocaleString('en-US')}</td>
-                      <td style={cell(styles.tdNum)}>{formatCost(a.cost)}</td>
+                      <td style={cell(styles.tdName)} data-label="Agent">{a.agent_name}</td>
+                      {showUserCol && <td style={cell(styles.tdUser)} data-label="User">{a.user_email || a.user_name}</td>}
+                      <td style={cell(styles.tdNum)} data-label="Sessions">{a.sessions.toLocaleString('en-US')}</td>
+                      <td style={cell(styles.tdNum)} data-label="Messages">{a.messages.toLocaleString('en-US')}</td>
+                      <td style={cell(styles.tdNum)} data-label="In">{formatTokens(a.tokensIn)}</td>
+                      <td style={cell(styles.tdNum)} data-label="Out">{formatTokens(a.tokensOut)}</td>
+                      <td style={cell(styles.tdNum)} data-label="Subagent">{formatTokens(a.tokensSubagent)}</td>
+                      <td style={cell(styles.tdNum)} data-label="Avg ms">{a.avgDurationMs.toLocaleString('en-US')}</td>
+                      <td style={cell(styles.tdNum)} data-label="Est. cost">{formatCost(a.cost)}</td>
                     </tr>
                   )
                 })}
