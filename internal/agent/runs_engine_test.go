@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"runtime"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -216,26 +214,19 @@ func TestEngineStopSessionRunPersistsThroughCancelledCallerContext(t *testing.T)
 		"the intent must be persisted despite the cancelled request context")
 }
 
-// goroutineDump returns every goroutine stack, used to prove a stopped loop
-// actually exited: the admin-cancel loop used to range over go-redis's channel,
-// which only closes on pubsub.Close(), so cancellation left it (and its Redis
-// subscription) alive for the process lifetime.
-func goroutineDump() string {
-	buf := make([]byte, 1<<20)
-	return string(buf[:runtime.Stack(buf, true)])
-}
-
 // publishAdminStop broadcasts an admin stop without touching any local registry,
 // exactly like another replica would. runIDs are the runs the admin listed; none
-// means the stop could not name them.
-func publishAdminStop(t *testing.T, rdb *redis.Client, sessionID string, runIDs ...string) {
-	t.Helper()
+// means the stop could not name them. It returns the publish error so a retry
+// loop can fold it into its condition instead of failing from inside it.
+func publishAdminStop(rdb *redis.Client, sessionID string, runIDs ...string) error {
 	payload, err := json.Marshal(runCancelRequest{
-		SessionID: sessionID, Reason: "stopped_by_admin",
+		SessionID: sessionID, Reason: RunCancelReasonAdmin,
 		RunIDs: runIDs, RequestedBy: "tester", RequestedAt: time.Now().UTC(),
 	})
-	require.NoError(t, err)
-	require.NoError(t, rdb.Publish(context.Background(), runCancelTopic, payload).Err())
+	if err != nil {
+		return err
+	}
+	return rdb.Publish(context.Background(), runCancelTopic, payload).Err()
 }
 
 func cleanupRunStreamKeys(t *testing.T, rdb *redis.Client, sessionID string) {
@@ -247,60 +238,71 @@ func cleanupRunStreamKeys(t *testing.T, rdb *redis.Client, sessionID string) {
 	})
 }
 
-// TestEngineAdminCancelSubscriberStops covers StopAdminCancelSubscriber and the
-// Stop -> Start cycle: the loop must exit on cancellation (no leaked goroutine
-// or Redis subscription) and a started loop must consume broadcasts again.
-func TestEngineAdminCancelSubscriberStops(t *testing.T) {
+// TestEngineAdminCancelSubscriberStopJoinsLoop covers the joinable shutdown:
+// Stop must wait for the loop goroutine to exit, so a closing server cannot
+// leave a Redis subscription behind. The done channel is the seam — no stack
+// scan, so the assertion is deterministic.
+func TestEngineAdminCancelSubscriberStopJoinsLoop(t *testing.T) {
 	rdb := newRunsRedisClient(t)
-	sessionID := uniqueRunSession()
-	cleanupRunStreamKeys(t, rdb, sessionID)
-
 	engine := &Engine{rdb: rdb, runs: NewRunRegistry(rdb), streams: NewStreamManager(rdb)}
 
 	engine.StartAdminCancelSubscriber(context.Background())
 	engine.StartAdminCancelSubscriber(context.Background()) // idempotent: one loop only
 
-	// Prove the loop is actually subscribed and consuming before stopping it:
-	// a stop published now must reach it. Retried because the subscription may
-	// not be established on the first publish (pub/sub has no replay).
-	first, firstCtx := engine.runs.Start(context.Background(), RunMeta{SessionID: sessionID, OrgID: "org-1"})
-	require.Eventually(t, func() bool {
-		publishAdminStop(t, rdb, sessionID)
-		select {
-		case <-firstCtx.Done():
-			return true
-		default:
-			return false
-		}
-	}, 10*time.Second, 100*time.Millisecond, "the started subscriber must consume broadcasts")
-	first.Finish()
+	done := engine.AdminCancelSubscriberDone()
+	require.NotNil(t, done, "a started subscriber must expose its joinable done channel")
 
 	engine.StopAdminCancelSubscriber()
+	select {
+	case <-done:
+	case <-time.After(adminCancelStopTimeout):
+		t.Fatal("StopAdminCancelSubscriber must wait for the loop to exit")
+	}
+	require.Nil(t, engine.AdminCancelSubscriberDone(),
+		"a stopped subscriber must report no running loop")
+}
 
-	// The loop used to range over go-redis's channel, which only closes on
-	// pubsub.Close(), so cancellation leaked the goroutine (and its Redis
-	// subscription) for the process lifetime — and each restart added another.
-	require.Eventually(t, func() bool {
-		return !strings.Contains(goroutineDump(), "agent.(*Engine).adminCancelLoop")
-	}, 5*time.Second, 20*time.Millisecond,
-		"StopAdminCancelSubscriber must end the loop goroutine instead of leaking it")
+// TestEngineAdminCancelSubscriberStartStopStart covers the restart rule twice:
+// an exited loop must not be treated as permanently started, so a later Start
+// subscribes again and consumes broadcasts, and every Stop still joins the loop
+// it stopped.
+func TestEngineAdminCancelSubscriberStartStopStart(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	sessionID := uniqueRunSession()
+	cleanupRunStreamKeys(t, rdb, sessionID)
+	cleanupCancelIntentKey(t, rdb, sessionID)
 
-	engine.StartAdminCancelSubscriber(context.Background())
-	defer engine.StopAdminCancelSubscriber()
+	engine := &Engine{rdb: rdb, runs: NewRunRegistry(rdb), streams: NewStreamManager(rdb)}
 
-	handle, runCtx := engine.runs.Start(context.Background(), RunMeta{SessionID: sessionID, OrgID: "org-1"})
-	defer handle.Finish()
+	for cycle := 0; cycle < 2; cycle++ {
+		engine.StartAdminCancelSubscriber(context.Background())
+		done := engine.AdminCancelSubscriberDone()
+		require.NotNil(t, done, "cycle %d: Start must subscribe", cycle)
 
-	require.Eventually(t, func() bool {
-		publishAdminStop(t, rdb, sessionID)
+		handle, runCtx := engine.runs.Start(context.Background(), RunMeta{SessionID: sessionID, OrgID: "org-1"})
+		// Retried because the subscription may not be established on the first
+		// publish (pub/sub has no replay); duplicate deliveries are no-ops.
+		require.Eventually(t, func() bool {
+			if err := publishAdminStop(rdb, sessionID); err != nil {
+				return false
+			}
+			select {
+			case <-runCtx.Done():
+				return true
+			default:
+				return false
+			}
+		}, 10*time.Second, 100*time.Millisecond,
+			"cycle %d: a started subscriber must consume broadcasts", cycle)
+		handle.Finish()
+
+		engine.StopAdminCancelSubscriber()
 		select {
-		case <-runCtx.Done():
-			return true
-		default:
-			return false
+		case <-done:
+		case <-time.After(adminCancelStopTimeout):
+			t.Fatalf("cycle %d: Stop must join the loop", cycle)
 		}
-	}, 10*time.Second, 100*time.Millisecond,
-		"a restarted admin-cancel subscriber must consume broadcasts again")
+	}
 }
 
 // TestEngineAdminCancelBroadcastTargetsListedRuns covers the pub/sub half of
@@ -327,7 +329,9 @@ func TestEngineAdminCancelBroadcastTargetsListedRuns(t *testing.T) {
 	require.Eventually(t, func() bool {
 		// Retried because the subscription may not be established on the first
 		// publish (pub/sub has no replay); duplicate deliveries are no-ops.
-		publishAdminStop(t, rdb, sessionID, listed.run.runID)
+		if err := publishAdminStop(rdb, sessionID, listed.run.runID); err != nil {
+			return false
+		}
 		select {
 		case <-listedCtx.Done():
 			return true

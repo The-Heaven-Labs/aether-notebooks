@@ -569,12 +569,20 @@ func TestRunRegistryReleaseCancelIntentWaitsForEveryNamedRun(t *testing.T) {
 	}
 	storeRemote(RunStateRunning)
 
+	// The stop the release belongs to: it names both runs and carries the
+	// timestamp that identifies it among the session's stops.
 	key := runCancelIntentPrefix + sessionID
-	require.NoError(t, rdb.Set(ctx, key, `{"session_id":"`+sessionID+`"}`, runCancelIntentTTL).Err())
+	requestedAt := time.Now().UTC()
+	payload, err := json.Marshal(runCancelRequest{
+		SessionID: sessionID, Reason: RunCancelReasonAdmin,
+		RunIDs: []string{localID, remoteID}, RequestedBy: "tester", RequestedAt: requestedAt,
+	})
+	require.NoError(t, err)
+	require.NoError(t, rdb.Set(ctx, key, payload, runCancelIntentTTL).Err())
 
 	require.Equal(t, 1, reg.cancelRuns(sessionID, []string{localID, remoteID}),
 		"this pod cancels only the run it holds")
-	reg.releaseCancelIntent(sessionID, []string{localID, remoteID})
+	reg.releaseCancelIntent(sessionID, []string{localID, remoteID}, requestedAt)
 	exists, err := rdb.Exists(ctx, key).Result()
 	require.NoError(t, err)
 	require.Equal(t, int64(1), exists,
@@ -582,10 +590,99 @@ func TestRunRegistryReleaseCancelIntentWaitsForEveryNamedRun(t *testing.T) {
 
 	// The other replica transitions its run: now every named run is spent.
 	storeRemote(RunStateCancelling)
-	reg.releaseCancelIntent(sessionID, []string{localID, remoteID})
+	reg.releaseCancelIntent(sessionID, []string{localID, remoteID}, requestedAt)
 	exists, err = rdb.Exists(ctx, key).Result()
 	require.NoError(t, err)
 	require.Zero(t, exists, "a fully delivered stop must be consumed")
+}
+
+// TestRunRegistryReleaseCancelIntentLeavesNewerStopIntact pins the
+// compare-and-delete identity: a release for stop #1 that arrives after the
+// admin issued stop #2 for the same session must leave stop #2 readable.
+// Without the identity check the late release deleted a stop that had not been
+// delivered yet, so the runs it named kept running.
+func TestRunRegistryReleaseCancelIntentLeavesNewerStopIntact(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	ctx := context.Background()
+	sessionID := uniqueRunSession()
+	cleanupCancelIntentKey(t, rdb, sessionID)
+	reg := NewRunRegistry(rdb)
+
+	key := runCancelIntentPrefix + sessionID
+	write := func(runIDs []string, requestedAt time.Time) {
+		t.Helper()
+		payload, err := json.Marshal(runCancelRequest{
+			SessionID: sessionID, Reason: RunCancelReasonAdmin,
+			RunIDs: runIDs, RequestedBy: "tester", RequestedAt: requestedAt,
+		})
+		require.NoError(t, err)
+		require.NoError(t, rdb.Set(ctx, key, payload, runCancelIntentTTL).Err())
+	}
+
+	firstAt := time.Now().UTC()
+	firstRun := uuid.NewString()
+	write([]string{firstRun}, firstAt)
+
+	// Stop #2 replaces stop #1 for the same session: different run set and a
+	// newer request timestamp.
+	secondAt := firstAt.Add(time.Second)
+	secondRun := uuid.NewString()
+	write([]string{secondRun}, secondAt)
+
+	// The release for stop #1 is late: it must not consume stop #2.
+	reg.releaseCancelIntent(sessionID, []string{firstRun}, firstAt)
+	raw, err := rdb.Get(ctx, key).Result()
+	require.NoError(t, err)
+	var stored runCancelRequest
+	require.NoError(t, json.Unmarshal([]byte(raw), &stored))
+	require.Equal(t, []string{secondRun}, stored.RunIDs,
+		"stop #2 must survive stop #1's late release")
+
+	// The release for stop #2 itself is the one allowed to consume it.
+	reg.releaseCancelIntent(sessionID, []string{secondRun}, secondAt)
+	exists, err := rdb.Exists(ctx, key).Result()
+	require.NoError(t, err)
+	require.Zero(t, exists, "the stop that is actually stored must still be releaseable")
+}
+
+// TestRunRegistryStartKeepsScopedIntentForLiveNamedRun pins the narrower clear
+// rule a scoped stop needs: an intent that names a run which is still live
+// belongs to that run, so a new turn of the same session must keep it readable
+// for the heartbeat that will apply it. Once the named run is gone the same
+// intent is provably spent and the next Start clears it.
+func TestRunRegistryStartKeepsScopedIntentForLiveNamedRun(t *testing.T) {
+	rdb := newRunsRedisClient(t)
+	ctx := context.Background()
+	sessionID := uniqueRunSession()
+	cleanupCancelIntentKey(t, rdb, sessionID)
+	reg := NewRunRegistry(rdb)
+
+	named, _ := reg.Start(ctx, RunMeta{SessionID: sessionID, OrgID: "org-1"})
+	namedID := runIDOf(named)
+	key := runCancelIntentPrefix + sessionID
+	payload, err := json.Marshal(runCancelRequest{
+		SessionID: sessionID, Reason: RunCancelReasonAdmin,
+		RunIDs: []string{namedID}, RequestedBy: "tester", RequestedAt: time.Now().UTC(),
+	})
+	require.NoError(t, err)
+	require.NoError(t, rdb.Set(ctx, key, payload, runCancelIntentTTL).Err())
+
+	// A new turn of the same session starts while the named run is live.
+	later, _ := reg.Start(ctx, RunMeta{SessionID: sessionID, OrgID: "org-1"})
+	defer later.Finish()
+	exists, err := rdb.Exists(ctx, key).Result()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), exists,
+		"a stop naming a live run must survive a new turn of the same session")
+
+	// The named run finishes: now the stop is spent for the session and the
+	// next turn clears it.
+	named.Finish()
+	last, _ := reg.Start(ctx, RunMeta{SessionID: sessionID, OrgID: "org-1"})
+	defer last.Finish()
+	exists, err = rdb.Exists(ctx, key).Result()
+	require.NoError(t, err)
+	require.Zero(t, exists, "a stop whose named runs are all gone is cleared on Start")
 }
 
 // TestRunRegistryCancelIntentTargetsListedRuns pins the authoritative scoping

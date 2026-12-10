@@ -243,7 +243,7 @@ func (s *Server) loadAgentRunEnrichment(ctx context.Context, sessionIDs []string
 }
 
 // @Summary Stop a live agent run
-// @Description Admin-only. Cancels every running turn of the session; the session remains resumable.
+// @Description Admin-only. Stops the live runs of the session the admin listing saw; a turn that started afterwards keeps running, and the session remains resumable.
 // @Tags admin
 // @Produce json
 // @Param session_id path string true "Session ID"
@@ -311,7 +311,7 @@ func (s *Server) handleAdminStopAgentRun(w http.ResponseWriter, r *http.Request)
 	// "not_running" without an audit row even though the persisted intent may
 	// still stop a remote run. The handler has no evidence of that run, so it
 	// must not claim one; the metadata on the rows it does write (delivered,
-	// runs_cancelled, active_runs) keeps the two paths distinguishable.
+	// runs_cancelled_local, active_runs) keeps the two paths distinguishable.
 	applied := adminStopOutcome(cancelled, stopErr == nil, active)
 	if applied {
 		// Detached and bounded: the stop has already been applied, so a client
@@ -323,9 +323,12 @@ func (s *Server) handleAdminStopAgentRun(w http.ResponseWriter, r *http.Request)
 			OrgID: orgID, UserID: claims.UserID,
 			Action: "agent_run.admin_stop", ResourceType: "agent_session", ResourceID: sessionID,
 			Metadata: map[string]any{
-				"delivered":      stopErr == nil,
-				"runs_cancelled": cancelled,
-				"active_runs":    active,
+				"delivered": stopErr == nil,
+				// The audit row covers the stop this pod applied, while the
+				// durable intent may also name runs on other replicas; the key
+				// says "local" so the two are never confused.
+				"runs_cancelled_local": cancelled,
+				"active_runs":          active,
 			},
 		}); err != nil {
 			slog.Warn("admin agent run stop: write audit", "session_id", sessionID, "error", err)

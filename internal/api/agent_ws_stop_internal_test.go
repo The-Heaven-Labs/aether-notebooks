@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
+	"github.com/the-heaven-labs/aether/internal/agent"
 	"github.com/the-heaven-labs/aether/internal/crypto"
 )
 
@@ -115,6 +116,18 @@ func readWSFrameOfType(t *testing.T, conn *websocket.Conn, wantType string, time
 	}
 }
 
+// sessionHasRun reports whether the registry holds a live run for sessionID.
+// Assertions use it instead of the listing's length because the shared Redis
+// run keyspace also carries runs other packages' tests started.
+func sessionHasRun(engine *agent.Engine, sessionID string) bool {
+	for _, entry := range engine.ListRuns(context.Background()) {
+		if entry.SessionID == sessionID {
+			return true
+		}
+	}
+	return false
+}
+
 // requireNoFrameOfTypesAfterTurn drains frames until the read deadline and fails
 // if any of the forbidden types shows up.
 func requireNoFrameOfTypes(t *testing.T, conn *websocket.Conn, window time.Duration, forbidden ...string) {
@@ -175,12 +188,14 @@ func TestAgentWSAdminStopIsNotAnError(t *testing.T) {
 	// The handler returns as soon as the turn unwinds; once the registry is
 	// empty, any error frame would already be on its way to the socket.
 	require.Eventually(t, func() bool {
-		// ListRuns no longer returns an error: an empty registry is an empty
-		// slice, never nil, so the admin listing serialises to [].
-		return len(s.agentEngine.ListRuns(context.Background())) == 0
+		// Scoped to this session: other packages share the Redis run keyspace,
+		// so an empty global listing is not what "unregistered" means.
+		return !sessionHasRun(s.agentEngine, sessionID)
 	}, 15*time.Second, 20*time.Millisecond, "the stopped turn must unregister")
 
-	requireNoFrameOfTypes(t, conn, 2*time.Second, "error", "done")
+	// 500ms is enough: the handler unregisters the run before it returns, and
+	// the window is only there to catch a frame already on its way.
+	requireNoFrameOfTypes(t, conn, 500*time.Millisecond, "error", "done")
 }
 
 // TestAgentWSCancelFrameSharesStopLifecycle pins the symmetry fix: a user cancel
@@ -204,6 +219,15 @@ func TestAgentWSCancelFrameSharesStopLifecycle(t *testing.T) {
 		t.Fatal("the turn never reached the model")
 	}
 
+	// The run must be registered before the cancel frame: the handler routes the
+	// stop through the registry first, so the reason-bearing event can only come
+	// from that path — never from the direct-ack fallback, which carries no
+	// reason. Asserting the registration up front removes the timing window the
+	// event used to depend on.
+	require.Eventually(t, func() bool {
+		return sessionHasRun(s.agentEngine, sessionID)
+	}, 10*time.Second, 20*time.Millisecond, "the turn must be registered before the cancel frame")
+
 	require.NoError(t, conn.WriteJSON(map[string]string{"type": "cancel"}))
 
 	cancelled := readWSFrameOfType(t, conn, "cancelled", 10*time.Second)
@@ -211,6 +235,6 @@ func TestAgentWSCancelFrameSharesStopLifecycle(t *testing.T) {
 		"a user cancel must share the admin stop lifecycle and carry its reason")
 
 	require.Eventually(t, func() bool {
-		return len(s.agentEngine.ListRuns(context.Background())) == 0
+		return !sessionHasRun(s.agentEngine, sessionID)
 	}, 15*time.Second, 20*time.Millisecond, "the cancelled turn must unregister")
 }

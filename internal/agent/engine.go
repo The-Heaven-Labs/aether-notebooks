@@ -71,6 +71,9 @@ type Engine struct {
 	runs                    *RunRegistry
 	runCancelMu             sync.Mutex
 	runCancelCancel         context.CancelFunc
+	// runCancelDone is closed when the admin-stop loop exits, so Stop can join
+	// it and a later Start can tell an exited loop from a running one.
+	runCancelDone chan struct{}
 }
 
 type ToolConfirmResult struct {

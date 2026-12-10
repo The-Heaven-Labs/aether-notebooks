@@ -337,6 +337,17 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 			}
 
 			if msg.Type == "cancel" {
+				// Route the stop through the run registry FIRST, while the run is
+				// still registered. Cancelling the per-message context below can
+				// make the turn finish immediately; if the registry transition
+				// ran after that, a turn that completes in the gap would consume
+				// the finish before the stop and lose both the cancelling state
+				// and the reason-bearing event. With this order the transition is
+				// applied to a live run, and a user cancel shares the admin
+				// stop's lifecycle: the run is marked cancelling and a
+				// reason-bearing cancelled event reaches every attached client.
+				cancelled := s.agentEngine.CancelSessionRuns(currentSessionID, agent.RunCancelReasonUser) > 0
+
 				// Cancel via session-level map (handles reconnected connections)
 				if cancel, ok := s.sessionCancels.LoadAndDelete(currentSessionID); ok {
 					cancel.(context.CancelFunc)()
@@ -348,13 +359,10 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 				}
 				processing = false
 				mu.Unlock()
-				// Route the stop through the run registry too, so a user cancel
-				// shares the admin stop's lifecycle: the run is marked
-				// cancelling and a reason-bearing cancelled event reaches every
-				// attached client. Without a local run (an unregistered turn or a
-				// bare engine) fall back to the direct ack so the caller still
-				// stops waiting.
-				if s.agentEngine.CancelSessionRuns(currentSessionID, "stopped_by_user") == 0 {
+
+				// Without a local run (an unregistered turn or a bare engine)
+				// fall back to the direct ack so the caller still stops waiting.
+				if !cancelled {
 					safeSend(WSResponse{Type: "cancelled"})
 				}
 				continue
@@ -610,6 +618,8 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 						// msgCtx would report an admin-stopped run to the client as
 						// an error right after its cancelled event.
 						if msgCtx.Err() == context.Canceled || errors.Is(err, context.Canceled) {
+							slog.Debug("ws: turn stopped, not an error",
+								"session_id", sid, "message_context_cancelled", msgCtx.Err() == context.Canceled)
 							return
 						}
 						slog.Error("ws: process message error", "session_id", sid, "error", err)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/the-heaven-labs/aether/internal/agent"
 	"github.com/the-heaven-labs/aether/internal/api"
@@ -302,7 +303,33 @@ func TestAdminAgentRunsStopAuditsAppliedLocalCancelOn503(t *testing.T) {
 	require.Equal(t, f.orgID, auditOrgID, "the audit row must carry the session's org")
 	require.Equal(t, f.userID, auditUserID, "the audit row must blame the acting admin")
 	require.Contains(t, metadata, `"delivered": false`)
-	require.Contains(t, metadata, `"runs_cancelled": 1`)
+	require.Contains(t, metadata, `"runs_cancelled_local": 1`)
+}
+
+// TestAdminCancelSubscriberJoinsOnServerClose pins the server lifecycle: the
+// admin-stop loop StartBackgroundJobs starts must be joined by Server.Close,
+// not merely asked to stop, so a closed server cannot leave a Redis
+// subscription (and its goroutine) behind. The engine's done channel is the
+// joinable seam, so this asserts the join instead of scanning stacks.
+func TestAdminCancelSubscriberJoinsOnServerClose(t *testing.T) {
+	f := setupRunsFixture(t)
+
+	local := agent.NewEngine(context.Background(), f.srv.DB().Pool, f.srv.Cache.Client())
+	f.srv.SetAgentEngineForTest(local)
+
+	jobsCtx, stopJobs := context.WithCancel(context.Background())
+	t.Cleanup(stopJobs)
+	f.srv.StartBackgroundJobs(jobsCtx)
+
+	done := local.AdminCancelSubscriberDone()
+	require.NotNil(t, done, "StartBackgroundJobs must start the admin-stop subscriber")
+
+	f.srv.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Server.Close must wait for the admin-stop subscriber loop to exit")
+	}
 }
 
 func TestAdminAgentRunsListRejectsUnauthenticated(t *testing.T) {
@@ -470,11 +497,14 @@ func TestAdminStopReachesSubscribedEngine(t *testing.T) {
 	// pub/sub has no replay and the subscription may not be attached on the
 	// first publish; duplicate deliveries are no-ops.
 	other := agent.NewEngine(context.Background(), f.srv.DB().Pool, rdb)
-	require.Eventually(t, func() bool {
+	// EventuallyWithT, not require inside the condition: a failed assertion
+	// there must fail the test with its message instead of aborting the helper
+	// goroutine the condition runs on.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		cancelled, err := other.StopSessionRun(context.Background(), f.sessionID, f.userID)
-		require.NoError(t, err)
-		require.Zero(t, cancelled, "the other replica holds no run to cancel locally")
-		return runCtx.Err() != nil
-	}, 5*time.Second, 50*time.Millisecond,
-		"the subscribed replica must cancel its local run from the broadcast, well before the 20s heartbeat")
+		require.NoError(c, err)
+		require.Zero(c, cancelled, "the other replica holds no run to cancel locally")
+		require.Error(c, runCtx.Err(),
+			"the subscribed replica must cancel its local run from the broadcast, well before the 20s heartbeat")
+	}, 5*time.Second, 50*time.Millisecond)
 }
