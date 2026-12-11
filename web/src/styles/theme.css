@@ -594,14 +594,17 @@ input[type="color"] {
   background: transparent;
 }
 
-/* ── Checkboxes ──────────────────────────────────────────────────────────────
-   One system control for every surface. A native box renders the platform's
-   blue/grey chrome, which belongs to no design system; these carry the accent,
-   the 3px corner from the radius scale, and the app's focus ring. The mark is a
-   data-URI glyph because a replaced input cannot reliably host a pseudo-element;
-   it is white on the light accent and ink on the dark one, so it keeps contrast
-   in both themes. */
-input[type="checkbox"] {
+/* ── Checkboxes and radios ───────────────────────────────────────────────────
+   One system control for every surface. Native boxes and radios render the
+   platform's blue/grey chrome, which belongs to no design system; these carry
+   the accent, the corner from the radius scale, and the app's focus ring. Marks
+   are SVG data URIs and a radial dot because a replaced input cannot reliably
+   host a pseudo-element; each is white on the light accent and ink on the
+   dark one, so it keeps contrast in both themes. The resting border is a 50/50
+   ink/surface mix — the hairline token is too faint to identify a 15px control
+   (WCAG 1.4.11 wants 3:1 for the boundary). */
+input[type="checkbox"],
+input[type="radio"] {
   appearance: none;
   -webkit-appearance: none;
   width: 15px;
@@ -609,11 +612,7 @@ input[type="checkbox"] {
   margin: 0;
   flex-shrink: 0;
   vertical-align: middle;
-  /* The hairline is too faint to identify a 15px control (WCAG 1.4.11 wants
-     3:1 for the boundary), so the resting border is a 50/50 mix of ink and the
-     input surface: ~3.5:1 on light, ~4:1 on dark. */
   border: 1px solid color-mix(in srgb, var(--text-primary) 50%, var(--bg-input));
-  border-radius: var(--radius-xs);
   background-color: var(--bg-input);
   background-position: center;
   background-repeat: no-repeat;
@@ -622,12 +621,22 @@ input[type="checkbox"] {
   transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
-input[type="checkbox"]:hover:not(:disabled) {
+input[type="checkbox"] {
+  border-radius: var(--radius-xs);
+}
+
+input[type="radio"] {
+  border-radius: 50%;
+}
+
+input[type="checkbox"]:hover:not(:disabled),
+input[type="radio"]:hover:not(:disabled) {
   border-color: var(--accent);
 }
 
 input[type="checkbox"]:checked,
-input[type="checkbox"]:indeterminate {
+input[type="checkbox"]:indeterminate,
+input[type="radio"]:checked {
   border-color: var(--accent);
   background-color: var(--accent);
 }
@@ -640,7 +649,11 @@ input[type="checkbox"]:indeterminate {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23ffffff' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M4 8h8'/%3E%3C/svg%3E");
 }
 
-/* The dark accent is a light lilac: an ink mark reads at ~6:1, white at ~2.5:1. */
+input[type="radio"]:checked {
+  background-image: radial-gradient(circle at 50% 50%, #ffffff 0 3px, transparent 3.4px);
+}
+
+/* The dark accent is a light lilac: ink marks read at ~6:1, white at ~2.5:1. */
 [data-theme="dark"] input[type="checkbox"]:checked {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23111111' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.4 8.4l3.1 3.1 6.1-6.2'/%3E%3C/svg%3E");
 }
@@ -649,18 +662,25 @@ input[type="checkbox"]:indeterminate {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23111111' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M4 8h8'/%3E%3C/svg%3E");
 }
 
+[data-theme="dark"] input[type="radio"]:checked {
+  background-image: radial-gradient(circle at 50% 50%, #111111 0 3px, transparent 3.4px);
+}
+
 input[type="checkbox"]:checked:hover:not(:disabled),
-input[type="checkbox"]:indeterminate:hover:not(:disabled) {
+input[type="checkbox"]:indeterminate:hover:not(:disabled),
+input[type="radio"]:checked:hover:not(:disabled) {
   border-color: var(--accent-hover);
   background-color: var(--accent-hover);
 }
 
-input[type="checkbox"]:focus-visible {
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-input[type="checkbox"]:disabled {
+input[type="checkbox"]:disabled,
+input[type="radio"]:disabled {
   cursor: not-allowed;
   opacity: 0.45;
 }
