@@ -505,9 +505,17 @@ export function WarehouseTableGrants({ warehouseId, connectors = [] }: Props) {
       )}
 
       <div style={styles.addForm}>
-        <label style={styles.field}>
+        {/* The picker is a full listbox, so while it is open its field takes the
+            whole row: in a minmax(150px) column the names and their section
+            headers truncate to a few characters. */}
+        <label
+          style={subjectPickerOpen && !pendingCandidate
+            ? { ...styles.field, gridColumn: '1 / -1' }
+            : styles.field}
+        >
           <span style={styles.fieldLabel}>Subject</span>
           {subjectPickerOpen && !pendingCandidate ? (
+            <div style={styles.subjectPickerWrap}>
             <AccessPicker
               options={subjectOptions}
               knownEmails={knownEmails}
@@ -517,6 +525,7 @@ export function WarehouseTableGrants({ warehouseId, connectors = [] }: Props) {
               }}
               onCancel={() => setSubjectPickerOpen(false)}
             />
+            </div>
           ) : (
             <button
               type="button"
@@ -794,6 +803,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 600,
     color: 'var(--text-secondary)',
   },
+  subjectPickerWrap: { width: '100%', maxWidth: 460 },
   recipientHint: {
     fontSize: 11,
     color: 'var(--text-muted)',
