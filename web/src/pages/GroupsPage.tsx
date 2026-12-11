@@ -833,6 +833,18 @@ export function GroupsPage() {
                           {m.source === 'sso' && (
                             <span style={styles.memberSourceBadge} title="Synced from your SSO provider">SSO</span>
                           )}
+                          {/* In an SSO group the exception is the manual member:
+                              SSO removals only delete rows it synced, so an
+                              admin-added person survives the identity provider.
+                              A fully manual group needs no badges at all. */}
+                          {group.source === 'sso' && m.source === 'manual' && (
+                            <span
+                              style={styles.memberManualBadge}
+                              title="Added by an admin; your SSO provider does not manage this membership"
+                            >
+                              Manual
+                            </span>
+                          )}
                         </span>
                         <span style={styles.memberEmail}>{m.email}</span>
                         {isAdmin && !isSystem && (
@@ -1040,6 +1052,19 @@ const styles: Record<string, React.CSSProperties> = {
     color: 'var(--accent)',
     background: 'var(--accent-light)',
     border: '1px solid var(--accent)',
+    borderRadius: 3,
+    padding: '0 4px',
+    verticalAlign: 'middle',
+  },
+  memberManualBadge: {
+    marginLeft: 6,
+    fontSize: 9,
+    fontFamily: 'var(--font-mono)',
+    fontWeight: 700,
+    letterSpacing: '0.05em',
+    color: 'var(--text-secondary)',
+    background: 'color-mix(in srgb, var(--text-primary) 6%, transparent)',
+    border: '1px dashed var(--border)',
     borderRadius: 3,
     padding: '0 4px',
     verticalAlign: 'middle',
