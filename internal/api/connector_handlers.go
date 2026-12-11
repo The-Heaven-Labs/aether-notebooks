@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -472,6 +473,9 @@ func (s *Server) handleUpdateConnector(w http.ResponseWriter, r *http.Request) {
 		OrgID: claims.OrgID, UserID: claims.UserID,
 		Action: "connector.update", ResourceType: "connector", ResourceID: id,
 	})
+	// The edit may have changed host or credentials, so the next catalog read
+	// must reach the data plane instead of serving the previous server's tables.
+	s.schemaCache.invalidate(connectorSchemaCacheKey(claims.OrgID, id))
 
 	writeJSON(w, http.StatusOK, c)
 }
@@ -639,6 +643,7 @@ func (s *Server) handleDeleteConnector(w http.ResponseWriter, r *http.Request) {
 		Action: "connector.delete", ResourceType: "connector", ResourceID: connUUID.String(),
 		Metadata: meta,
 	})
+	s.schemaCache.invalidate(connectorSchemaCacheKey(claims.OrgID, connUUID.String()))
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -865,6 +870,7 @@ func (s *Server) handleTestConnector(w http.ResponseWriter, r *http.Request) {
 // @Tags connectors
 // @Produce json
 // @Param id path string true "Connector ID"
+// @Param names_only query boolean false "Return object names only (drops columns) for pickers"
 // @Success 200 {object} map[string]interface{}
 // @Failure 404 {object} map[string]string
 // @Security BearerAuth
@@ -901,22 +907,19 @@ func (s *Server) handleConnectorSchema(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "connector not found")
 		return
 	}
-	exec, err := s.buildExecutor(connType, configEnc)
+	// The raw catalog is cached for a short window. The grant picker reads it
+	// on every panel mount, and a large warehouse costs seconds of ClickHouse
+	// time and tens of megabytes per read; the filters below run on a private
+	// copy, so a cache hit still honors this viewer's grants.
+	schema, err := s.loadConnectorSchemaCached(ctx, claims.OrgID, connID, connType, configEnc)
 	if err != nil {
-		s.recordConnectorFailure(ctx, claims.OrgID, connID, err)
-		writeError(w, http.StatusBadGateway, "failed to connect")
-		return
-	}
-	defer exec.Close()
-
-	schema, err := exec.Schema(ctx)
-	if err != nil {
+		if errors.Is(err, errConnectorConnect) {
+			writeError(w, http.StatusBadGateway, "failed to connect")
+			return
+		}
 		writeError(w, http.StatusBadGateway, "schema fetch failed")
 		return
 	}
-	// A successful catalog read is a success signal (D7). Query errors above
-	// stay unrecorded.
-	s.recordConnectorSuccess(ctx, claims.OrgID, connID)
 
 	// Hide objects no warehouse provisioner can delegate before any other
 	// filter, so the grant picker never offers them and a schema read cannot
@@ -1045,6 +1048,17 @@ func (s *Server) handleConnectorSchema(w http.ResponseWriter, r *http.Request) {
 		schema.Tables = filterVisibleSchemaTables(schema.Tables, nil, effective, nil)
 	}
 
+	// names_only serves pickers that only need the object list. The full
+	// schema carries every column of every table, which is tens of megabytes
+	// on a large warehouse and useless to a table chooser.
+	if r.URL.Query().Get("names_only") == "1" {
+		writeJSON(w, http.StatusOK, connectorSchemaNames{
+			Tables:       schemaTableNames(schema.Tables),
+			HiddenTables: hiddenTables,
+		})
+		return
+	}
+
 	// HiddenTables lets schema-browsing UIs explain why tables are missing
 	// without re-deriving the pattern/grant logic client-side. It is omitted
 	// when zero so the response shape is unchanged for the common case.
@@ -1052,6 +1066,29 @@ func (s *Server) handleConnectorSchema(w http.ResponseWriter, r *http.Request) {
 		executor.SchemaInfo
 		HiddenTables int `json:"hidden_tables,omitempty"`
 	}{SchemaInfo: *schema, HiddenTables: hiddenTables})
+}
+
+// schemaTableName is one object in the names-only catalog payload.
+type schemaTableName struct {
+	Schema string `json:"schema"`
+	Name   string `json:"name"`
+}
+
+// connectorSchemaNames is the names-only catalog response: the same object set
+// the full schema returns, with columns dropped. Pickers only need to offer
+// database and table names, and columns are what make the full payload huge.
+type connectorSchemaNames struct {
+	Tables       []schemaTableName `json:"tables"`
+	HiddenTables int               `json:"hidden_tables,omitempty"`
+}
+
+// schemaTableNames projects a filtered catalog to picker-sized entries.
+func schemaTableNames(tables []executor.TableInfo) []schemaTableName {
+	names := make([]schemaTableName, 0, len(tables))
+	for _, t := range tables {
+		names = append(names, schemaTableName{Schema: t.Schema, Name: t.Name})
+	}
+	return names
 }
 
 // isJSONObject reports whether raw is a JSON object (the only config shape the

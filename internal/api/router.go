@@ -60,7 +60,10 @@ type Server struct {
 	oauth                        *oauth.Service // OAuth AS storage/logic
 	// cloudStateCache holds short-lived ClickHouse Cloud control-plane reads
 	// keyed by connector ID (connector_cloud_state.go).
-	cloudStateCache    *cloudStateCache
+	cloudStateCache *cloudStateCache
+	// schemaCache holds short-lived raw connector catalogs so repeated schema
+	// reads (the warehouse grant picker) skip a multi-second ClickHouse read.
+	schemaCache        connectorSchemaCache
 	agentEngine        *agent.Engine
 	upgrader           websocket.Upgrader
 	toolAllowedDomains []string
@@ -672,6 +675,7 @@ func (s *Server) routes() {
 	// admins see the whole instance.
 	s.mux.Handle("GET /api/v1/admin/agent-runs", authMW(RequireOrgOrPlatformAdmin(http.HandlerFunc(s.handleAdminListAgentRuns))))
 	s.mux.Handle("POST /api/v1/admin/agent-runs/{session_id}/stop", authMW(RequireOrgOrPlatformAdmin(http.HandlerFunc(s.handleAdminStopAgentRun))))
+	s.mux.Handle("POST /api/v1/admin/agent-runs/stop", authMW(RequireOrgOrPlatformAdmin(http.HandlerFunc(s.handleAdminBulkStopAgentRuns))))
 	s.mux.Handle("GET /api/v1/admin/orgs", authMW(RequirePlatformAdmin(http.HandlerFunc(s.handleAdminListOrgs))))
 	s.mux.Handle("POST /api/v1/admin/orgs", authMW(RequirePlatformAdmin(http.HandlerFunc(s.handleAdminCreateOrg))))
 	s.mux.Handle("DELETE /api/v1/admin/orgs/{id}", authMW(RequirePlatformAdmin(http.HandlerFunc(s.handleAdminDeleteOrg))))
