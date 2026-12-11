@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/the-heaven-labs/aether/internal/agent"
 	"github.com/the-heaven-labs/aether/internal/audit"
+	"github.com/the-heaven-labs/aether/internal/auth"
 )
 
 const agentRunListLimit = 500
@@ -267,24 +268,126 @@ func (s *Server) handleAdminStopAgentRun(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var orgID string
-	err := s.db.Pool.QueryRow(r.Context(), `
-		SELECT a.org_id FROM agent_sessions s JOIN agents a ON a.id = s.agent_id WHERE s.id = $1
-	`, sessionID).Scan(&orgID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "session not found")
+	state, cancelled, status, message := s.adminStopSession(r.Context(), claims, sessionID)
+	if status != http.StatusOK {
+		writeError(w, status, message)
 		return
 	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load session")
-		return
-	}
-	if !claims.IsPlatformAdmin && orgID != claims.OrgID {
-		writeError(w, http.StatusNotFound, "session not found")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session_id":     sessionID,
+		"state":          state,
+		"runs_cancelled": cancelled,
+	})
+}
+
+// @Summary Stop multiple live agent runs
+// @Description Admin-only. Stops the live runs of up to 100 sessions in one request. Every session is scoped and audited exactly like the single-session stop, and a per-session failure is reported in the response instead of failing the whole batch.
+// @Tags admin
+// @Accept json
+// @Produce json
+// @Param request body object true "Session IDs to stop"
+// @Success 200 {object} map[string]any
+// @Failure 400 {object} map[string]string
+// @Failure 500 {object} map[string]string
+// @Security BearerAuth
+// @Router /admin/agent-runs/stop [post]
+func (s *Server) handleAdminBulkStopAgentRuns(w http.ResponseWriter, r *http.Request) {
+	// The auth middleware and RequireOrgOrPlatformAdmin already guarantee claims.
+	claims := ClaimsFromContext(r.Context())
+	if s.agentEngine == nil {
+		writeError(w, http.StatusInternalServerError, "agent engine not configured")
 		return
 	}
 
-	entries, complete := s.agentEngine.ListRunsForStop(r.Context())
+	var req struct {
+		SessionIDs []string `json:"session_ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if len(req.SessionIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "session_ids is required")
+		return
+	}
+	if len(req.SessionIDs) > adminBulkStopLimit {
+		writeError(w, http.StatusBadRequest, "too many session_ids")
+		return
+	}
+
+	// A duplicate id would double-audit the same stop, so the first occurrence
+	// wins and later ones are dropped rather than reported as failures.
+	seen := make(map[string]struct{}, len(req.SessionIDs))
+	results := make([]adminBulkStopResult, 0, len(req.SessionIDs))
+	stopped := 0
+	for _, sessionID := range req.SessionIDs {
+		if _, dup := seen[sessionID]; dup {
+			continue
+		}
+		seen[sessionID] = struct{}{}
+		if !isValidUUID(sessionID) {
+			results = append(results, adminBulkStopResult{
+				SessionID: sessionID,
+				Error:     "session not found",
+			})
+			continue
+		}
+
+		state, cancelled, status, message := s.adminStopSession(r.Context(), claims, sessionID)
+		result := adminBulkStopResult{SessionID: sessionID, RunsCancelled: cancelled}
+		if status != http.StatusOK {
+			result.Error = message
+		} else {
+			result.State = state
+			if state == "cancelling" {
+				stopped++
+			}
+		}
+		results = append(results, result)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"results": results,
+		"stopped": stopped,
+	})
+}
+
+// adminBulkStopLimit caps one bulk stop. The admin surface stops a runaway
+// fleet, never a whole instance, and the cap keeps one request from fanning
+// out into an unbounded number of session lookups and durable writes.
+const adminBulkStopLimit = 100
+
+// adminBulkStopResult is one session's outcome inside a bulk stop response.
+// State mirrors the single-session response; Error is set instead when this
+// session could not be stopped, so one failure never hides the rest.
+type adminBulkStopResult struct {
+	SessionID     string `json:"session_id"`
+	State         string `json:"state,omitempty"`
+	RunsCancelled int    `json:"runs_cancelled"`
+	Error         string `json:"error,omitempty"`
+}
+
+// adminStopSession stops every live run of one session and writes its audit
+// row. It returns the state to report, how many runs this pod cancelled, and
+// the HTTP status plus message a caller should surface on failure. The single
+// and bulk endpoints share it so both obey the same org scoping, audit, and
+// delivery semantics.
+func (s *Server) adminStopSession(ctx context.Context, claims *auth.Claims, sessionID string) (string, int, int, string) {
+	var orgID string
+	err := s.db.Pool.QueryRow(ctx, `
+		SELECT a.org_id FROM agent_sessions s JOIN agents a ON a.id = s.agent_id WHERE s.id = $1
+	`, sessionID).Scan(&orgID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", 0, http.StatusNotFound, "session not found"
+	}
+	if err != nil {
+		return "", 0, http.StatusInternalServerError, "failed to load session"
+	}
+	if !claims.IsPlatformAdmin && orgID != claims.OrgID {
+		return "", 0, http.StatusNotFound, "session not found"
+	}
+
+	entries, complete := s.agentEngine.ListRunsForStop(ctx)
 	active := 0
 	runIDs := make([]string, 0, len(entries))
 	for _, entry := range entries {
@@ -300,7 +403,7 @@ func (s *Server) handleAdminStopAgentRun(w http.ResponseWriter, r *http.Request)
 		runIDs = nil
 	}
 
-	cancelled, stopErr := s.agentEngine.StopSessionRun(r.Context(), sessionID, claims.UserID, runIDs...)
+	cancelled, stopErr := s.agentEngine.StopSessionRun(ctx, sessionID, claims.UserID, runIDs...)
 
 	// A stop this pod applied is auditable even when the durable write failed:
 	// the run is stopping and its clients were told, so the audit row must not
@@ -317,7 +420,7 @@ func (s *Server) handleAdminStopAgentRun(w http.ResponseWriter, r *http.Request)
 		// Detached and bounded: the stop has already been applied, so a client
 		// that hung up mid-request must not also lose the audit row. The write
 		// is synchronous so a failure is logged instead of silently dropped.
-		auditCtx, auditCancel := context.WithTimeout(context.WithoutCancel(r.Context()), adminStopAuditTimeout)
+		auditCtx, auditCancel := context.WithTimeout(context.WithoutCancel(ctx), adminStopAuditTimeout)
 		defer auditCancel()
 		if err := s.audit.Log(auditCtx, audit.Entry{
 			OrgID: orgID, UserID: claims.UserID,
@@ -337,19 +440,14 @@ func (s *Server) handleAdminStopAgentRun(w http.ResponseWriter, r *http.Request)
 	if stopErr != nil {
 		// The stop could not be persisted, so it may never reach the replica
 		// holding the run: reporting success would be a lie.
-		writeError(w, http.StatusServiceUnavailable, "could not deliver stop")
-		return
+		return "", cancelled, http.StatusServiceUnavailable, "could not deliver stop"
 	}
 
 	state := "not_running"
 	if applied {
 		state = "cancelling"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"session_id":     sessionID,
-		"state":          state,
-		"runs_cancelled": cancelled,
-	})
+	return state, cancelled, http.StatusOK, ""
 }
 
 // adminStopAuditTimeout bounds the detached audit write so a degraded database

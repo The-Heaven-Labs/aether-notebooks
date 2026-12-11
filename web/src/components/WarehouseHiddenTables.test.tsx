@@ -34,6 +34,25 @@ beforeEach(() => {
 })
 
 describe('WarehouseHiddenTables', () => {
+  test('reads only the catalog names, not every column', async () => {
+    const urls: string[] = []
+    server.use(
+      http.get('/api/v1/connectors/c-1/schema', ({ request }) => {
+        urls.push(request.url)
+        return HttpResponse.json(SCHEMA)
+      }),
+    )
+    renderWithProviders(
+      <WarehouseHiddenTables warehouseId="wh-1" patterns={WAREHOUSE.hidden_table_patterns} connectors={CONNECTORS} />,
+    )
+    expect(await screen.findByText(/hides 1 table/)).toBeInTheDocument()
+
+    // This panel only needs hidden_tables; the full catalog would transfer every
+    // column of every table on the same page as the grant picker.
+    expect(urls.length).toBeGreaterThan(0)
+    expect(urls[0]).toContain('names_only=1')
+  })
+
   test('renders patterns and the server-reported hidden count', async () => {
     renderWithProviders(
       <WarehouseHiddenTables warehouseId="wh-1" patterns={WAREHOUSE.hidden_table_patterns} connectors={CONNECTORS} />,

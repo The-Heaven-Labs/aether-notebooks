@@ -16,6 +16,7 @@ HTTP API:
 |---|---|---|
 | GET | `/api/v1/admin/agent-runs` | List live runs (`?state=`, `?agent_id=`, `?org_id=` for platform admins) |
 | POST | `/api/v1/admin/agent-runs/{session_id}/stop` | Stop the live runs of the session that the listing saw |
+| POST | `/api/v1/admin/agent-runs/stop` | Stop up to 100 sessions in one request (bulk) |
 
 Both require an org admin or platform admin token. `org_id`, `agent_id`, and `state` are validated
 (`400` on a malformed uuid or an unknown state) instead of being passed through to the query. An org
@@ -29,6 +30,14 @@ answers `state: "not_running"` when there was nothing left to stop, `404` for an
 one belonging to another org, `403` as above, and `503` when the durable stop intent cannot be
 persisted — claiming a stop that cannot be delivered would be a lie. Stops are audited as `agent_run.admin_stop` (metadata: `delivered`,
 `runs_cancelled_local`, `active_runs`).
+
+`POST .../stop` (bulk, `{"session_ids": ["…"]}`) answers `200` even when individual sessions
+fail: `{"stopped": N, "results": [{"session_id", "state", "runs_cancelled", "error"}]}`. Each
+session is scoped, stopped, and audited exactly like the single-session call (`404`-equivalent
+failures become a per-item `error` of `session not found`, which keeps a foreign-org session's
+existence private). An empty list, more than 100 ids, or an invalid body is a `400`. Duplicate ids
+are deduplicated rather than audited twice. The page's checkbox selection and its select-all
+(scoped to the active filters) drive this endpoint.
 
 Operational notes:
 

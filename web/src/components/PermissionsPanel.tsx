@@ -1,21 +1,12 @@
-import { Fragment, useState, useEffect, useRef, useCallback, useId, type CSSProperties } from 'react'
+import { useState, useEffect, useRef, useCallback, useId, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import {
-  X,
-  Users,
-  UsersRound,
-  UserPlus,
-  Search,
-  Check,
-  Copy,
-  ShieldCheck,
-  Mail,
-} from 'lucide-react'
+import { X, UserPlus, Check, Copy, ShieldCheck } from 'lucide-react'
 import { api } from '../api/client'
 import { groupLabel } from '../utils/groupLabel'
 import { chatLinkUrl } from '../utils/chatLink'
-import { looksLikeEmail, normalizeEmail } from '../utils/email'
+import { AccessPicker, type AccessPickerOption } from './AccessPicker'
+import { SubjectAvatar as Avatar } from './SubjectAvatar'
 import { ConfirmModal } from './ConfirmModal'
 import { TOUR_ANCHOR } from '../onboarding/anchors'
 import { useTourAutoStart } from '../onboarding/useTourAutoStart'
@@ -24,6 +15,9 @@ import { useTourAutoStart } from '../onboarding/useTourAutoStart'
 
 type ResourceType = 'folder' | 'notebook' | 'connector' | 'dashboard' | 'agent' | 'model_config' | 'skill' | 'mcp_server' | 'tool' | 'agent_session'
 type SubjectType = 'user' | 'group' | 'org_role' | 'pending_user'
+
+/** The panel's subject options are exactly the picker's options. */
+type PickerOption = AccessPickerOption
 
 const ACTION_LABELS: Record<ResourceType, string[]> = {
   folder:      ['view', 'create', 'edit', 'manage', 'delete'],
@@ -211,35 +205,8 @@ function constrainActions(resourceType: ResourceType, entryActions: string[]): s
   return entryActions.filter((action) => allowed.has(action))
 }
 
-function initials(name: string): string {
-  return name
-    .split(' ')
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((w) => w[0].toUpperCase())
-    .join('')
-}
-
 function subjectKey(subjectType: SubjectType, subjectId: string): string {
   return `${subjectType}:${subjectId}`
-}
-
-function Avatar({ name, type, size = 30 }: { name: string; type: SubjectType; size?: number }) {
-  return (
-    <span
-      aria-hidden="true"
-      className={`access-avatar${type === 'user' ? ' is-user' : type === 'pending_user' ? ' is-pending' : ''}`}
-      style={{ width: size, height: size, fontSize: size <= 24 ? 10 : 11 }}
-    >
-      {type === 'user'
-        ? initials(name)
-        : type === 'pending_user'
-          ? <Mail size={13} />
-          : type === 'group'
-            ? <Users size={13} />
-            : <UsersRound size={13} />}
-    </span>
-  )
 }
 
 // ─── Capability chips ────────────────────────────────────────────────────────
@@ -273,139 +240,6 @@ function ActionChips({ actions, selected, descriptions, disabled = false, onChan
           </button>
         )
       })}
-    </div>
-  )
-}
-
-// ─── Subject picker (inline, no floating popover) ────────────────────────────
-
-interface PickerOption {
-  key: string
-  kind: SubjectType
-  name: string
-  secondary?: string
-  section: 'People' | 'Groups' | 'Organization' | 'Pending'
-}
-
-interface SubjectPickerProps {
-  options: PickerOption[]
-  knownEmails: Set<string>
-  onPick: (option: PickerOption) => void
-  onCancel: () => void
-}
-
-function SubjectPicker({ options, knownEmails, onPick, onCancel }: SubjectPickerProps) {
-  const [query, setQuery] = useState('')
-  const [focusedIdx, setFocusedIdx] = useState(-1)
-  const inputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    inputRef.current?.focus()
-  }, [])
-
-  const q = query.trim().toLowerCase()
-  const filtered = q
-    ? options.filter((o) =>
-        o.name.toLowerCase().includes(q) ||
-        (o.secondary ?? '').toLowerCase().includes(q))
-    : options
-
-  // Offer an explicit "add by email" action when the query looks like an email
-  // that matches no person, group, or existing entry — never a global user
-  // search. The email is lowercased to match the pending API's canonical form.
-  const pendingEmail =
-    q.length > 0 && looksLikeEmail(query) && !knownEmails.has(q)
-      ? normalizeEmail(query)
-      : null
-  const pendingOption: PickerOption | null =
-    pendingEmail && filtered.length === 0
-      ? {
-          key: subjectKey('pending_user', pendingEmail),
-          kind: 'pending_user',
-          name: pendingEmail,
-          secondary: 'Pending — awaiting first login',
-          section: 'Pending',
-        }
-      : null
-  const displayOptions = pendingOption ? [...filtered, pendingOption] : filtered
-
-  function handleKeyDown(e: React.KeyboardEvent) {
-    if (e.key === 'ArrowDown') {
-      e.preventDefault()
-      setFocusedIdx((i) => Math.min(i + 1, displayOptions.length - 1))
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault()
-      setFocusedIdx((i) => Math.max(i - 1, -1))
-    } else if (e.key === 'Enter' && focusedIdx >= 0 && displayOptions[focusedIdx]) {
-      e.preventDefault()
-      onPick(displayOptions[focusedIdx])
-    } else if (e.key === 'Escape') {
-      // Close the picker first; the dialog's window-level Escape handler
-      // skips events already handled locally (defaultPrevented).
-      e.preventDefault()
-      e.stopPropagation()
-      onCancel()
-    }
-  }
-
-  return (
-    <div className="access-picker">
-      <div className="access-picker-search">
-        <Search size={14} aria-hidden="true" className="access-picker-search-icon" />
-        <input
-          ref={inputRef}
-          type="text"
-          role="combobox"
-          aria-expanded="true"
-          aria-controls="access-picker-listbox"
-          aria-activedescendant={focusedIdx >= 0 ? `access-picker-option-${focusedIdx}` : undefined}
-          aria-label="Search people and groups"
-          autoComplete="off"
-          placeholder="Search people and groups…"
-          value={query}
-          onChange={(e) => { setQuery(e.target.value); setFocusedIdx(-1) }}
-          onKeyDown={handleKeyDown}
-        />
-        <button
-          type="button"
-          className="access-icon-btn"
-          onClick={onCancel}
-          title="Cancel"
-          aria-label="Cancel adding access"
-        >
-          <X size={14} />
-        </button>
-      </div>
-      <ul id="access-picker-listbox" role="listbox" aria-label="People and groups" className="access-picker-list">
-        {displayOptions.length === 0 && (
-          <li className="access-picker-empty">
-            {q ? <>No matches for “{query}”.</> : 'No people or groups left to add.'}
-          </li>
-        )}
-        {displayOptions.map((option, idx) => {
-          const showSection = idx === 0 || displayOptions[idx - 1].section !== option.section
-          return (
-            <Fragment key={option.key}>
-              {showSection && (
-                <li className="access-label access-picker-section" role="presentation">{option.section}</li>
-              )}
-              <li
-                id={`access-picker-option-${idx}`}
-                role="option"
-                aria-selected={idx === focusedIdx}
-                className={`access-picker-option${idx === focusedIdx ? ' is-focused' : ''}`}
-                data-tour={option.kind === 'pending_user' ? TOUR_ANCHOR.sharing.pending : undefined}
-                onMouseEnter={() => setFocusedIdx(idx)}
-                onMouseDown={(e) => { e.preventDefault(); onPick(option) }}
-              >
-                <Avatar name={option.name} type={option.kind} size={26} />
-                <span className="access-picker-option-name">{option.name}</span>
-                {option.secondary && <span className="access-picker-option-meta">{option.secondary}</span>}
-              </li>
-            </Fragment>
-          )
-        })}
-      </ul>
     </div>
   )
 }
@@ -891,7 +725,7 @@ export function PermissionsPanel({
                     )}
 
                     {composerPhase === 'picking' && (
-                      <SubjectPicker
+                      <AccessPicker
                         options={pickerOptions}
                         knownEmails={knownEmails}
                         onPick={handlePickSubject}
@@ -1095,15 +929,6 @@ const css = `
 @keyframes access-skel-pulse { 0%, 100% { opacity: 0.5; } 50% { opacity: 1; } }
 .access-skel { animation: access-skel-pulse 1.2s ease-in-out infinite; }
 
-.access-label {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-}
-
 .access-badge {
   font-family: var(--font-mono);
   font-size: 10px;
@@ -1116,29 +941,6 @@ const css = `
   border-radius: 4px;
   padding: 2px 6px;
   flex-shrink: 0;
-}
-
-.access-avatar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  flex-shrink: 0;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
-  border: 1px solid var(--border);
-  color: var(--text-secondary);
-}
-.access-avatar.is-user {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
-  color: var(--accent);
-}
-.access-avatar.is-pending {
-  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
-  border-style: dashed;
-  color: var(--text-muted);
 }
 
 .access-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
@@ -1174,22 +976,6 @@ const css = `
 }
 .access-chip:disabled { cursor: default; opacity: 0.6; }
 .access-chip[aria-pressed="true"]:disabled { opacity: 0.85; }
-
-.access-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: transparent;
-  border: none;
-  border-radius: 4px;
-  color: var(--text-muted);
-  cursor: pointer;
-  padding: 4px;
-  flex-shrink: 0;
-  transition: color 0.15s ease, background-color 0.15s ease;
-}
-.access-icon-btn:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 6%, transparent); }
-.access-icon-btn.access-remove:hover { color: var(--error-full); background: var(--error-light); }
 
 .access-btn-primary {
   display: inline-flex;
@@ -1253,65 +1039,6 @@ const css = `
 }
 .access-composer-plus { color: var(--text-muted); }
 .access-composer-trigger:hover .access-composer-plus { color: var(--accent); }
-
-.access-picker {
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg-card);
-  overflow: hidden;
-}
-.access-picker-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--border-light);
-  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
-}
-.access-picker-search-icon { color: var(--text-muted); flex-shrink: 0; }
-.access-picker-search input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--text-primary);
-  font-family: var(--font-sans);
-  font-size: 13px;
-}
-.access-picker-search input::placeholder { color: var(--text-muted); }
-.access-picker-list {
-  list-style: none;
-  margin: 0;
-  padding: 4px 0;
-  max-height: 216px;
-  overflow-y: auto;
-}
-.access-picker-section { padding: 6px 12px 3px; }
-.access-picker-option {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 6px 12px;
-  cursor: pointer;
-}
-.access-picker-option.is-focused { background: var(--bg-secondary); }
-.access-picker-option-name {
-  font-size: 13px;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.access-picker-option-meta {
-  font-size: 11px;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  margin-left: auto;
-}
-.access-picker-empty { padding: 10px 12px; font-size: 12px; color: var(--text-muted); }
 
 .access-switch {
   appearance: none;

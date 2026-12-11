@@ -58,7 +58,7 @@ export const GROUPS = [
     created_at: '2026-01-01T00:00:00Z',
   },
   {
-    id: 'g-2', org_id: 'org-1', name: 'CSIRT', source: 'manual', member_count: 0,
+    id: 'g-2', org_id: 'org-1', name: 'Security Team', source: 'manual', member_count: 0,
     created_at: '2026-01-01T00:00:00Z',
   },
 ]

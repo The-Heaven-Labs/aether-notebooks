@@ -17,6 +17,20 @@
   opacity: 0.55;
 }
 
+.agent-run-notebook-link {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.agent-run-notebook-link:hover {
+  text-decoration: underline;
+}
+
+.agent-run-notebook-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .agent-run-actions {
   text-align: right;
 }

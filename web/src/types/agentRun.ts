@@ -51,3 +51,18 @@ export interface AgentRunStopResponse {
   state: string
   runs_cancelled: number
 }
+
+/** One session's outcome inside a bulk stop response. */
+export interface AgentRunBulkStopResult {
+  session_id: string
+  /** Absent when this session failed; `error` explains why. */
+  state?: string
+  runs_cancelled: number
+  error?: string
+}
+
+export interface AgentRunBulkStopResponse {
+  /** Sessions the stop was applied to. */
+  stopped: number
+  results: AgentRunBulkStopResult[]
+}

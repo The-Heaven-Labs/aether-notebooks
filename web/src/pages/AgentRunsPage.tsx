@@ -1,5 +1,6 @@
 import type React from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, CheckCircle2, Loader2, RefreshCw, Square } from 'lucide-react'
 import { api } from '../api/client'
@@ -13,7 +14,12 @@ import { useAuth } from '../hooks/useAuth'
 import { formatTokens } from '../utils/agentStats'
 import { formatElapsed } from '../utils/formatElapsed'
 import { formatRelativeTime } from '../utils/formatRelativeTime'
-import type { AgentRun, AgentRunsResponse, AgentRunStopResponse } from '../types/agentRun'
+import type {
+  AgentRun,
+  AgentRunBulkStopResponse,
+  AgentRunsResponse,
+  AgentRunStopResponse,
+} from '../types/agentRun'
 import './AgentRunsPage.css'
 
 const STATE_LABEL: Record<AgentRun['state'], string> = {
@@ -66,6 +72,11 @@ export function AgentRunsPage() {
   const [agentFilter, setAgentFilter] = useState<AgentFilter | null>(null)
   const [orgFilter, setOrgFilter] = useState('')
   const [target, setTarget] = useState<AgentRun | null>(null)
+  // Selection is keyed by session (the unit the stop endpoint targets) and is
+  // pruned against the live rows below, so a run that ends between polls
+  // cannot be acted on by a stale checkbox.
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [bulkTarget, setBulkTarget] = useState<string[] | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   // Render must stay pure: elapsed durations are derived from this ticking
   // snapshot instead of calling Date.now() inline.
@@ -122,6 +133,31 @@ export function AgentRunsPage() {
     },
   })
 
+  // One request for the whole batch: each single stop re-lists the run
+  // registry, so a client-side loop would repeat that scan per selected row.
+  // The server reports per-session outcomes, so a partial failure is visible
+  // instead of hidden behind one error.
+  const bulkStop = useMutation({
+    mutationFn: (sessionIds: string[]) =>
+      api.post<AgentRunBulkStopResponse>('/api/v1/admin/agent-runs/stop', { session_ids: sessionIds }),
+    onSuccess: (res) => {
+      const failed = res.results.filter((result) => result.error).length
+      const total = res.stopped + failed
+      setNotice(
+        failed === 0
+          ? `Stop requested for ${res.stopped} ${res.stopped === 1 ? 'run' : 'runs'}. Each stops at its next checkpoint.`
+          : `Stop requested for ${res.stopped} of ${total} runs; ${failed} could not be stopped.`,
+      )
+      setBulkTarget(null)
+      setSelected(new Set())
+      qc.invalidateQueries({ queryKey: ['admin-agent-runs'] })
+    },
+    onError: (e: Error) => {
+      setNotice(`Bulk stop failed: ${e.message}`)
+      setBulkTarget(null)
+    },
+  })
+
   const runs = useMemo(() => data?.runs ?? [], [data])
 
   const agents = useMemo(() => {
@@ -150,6 +186,44 @@ export function AgentRunsPage() {
     (!orgFilter || run.org_id === orgFilter),
   )
   const hasFilters = stateFilter !== '' || agentFilter !== null || orgFilter !== ''
+
+  // Only visible runs that can still be stopped take part in a selection. A
+  // run already in "cancelling" has a stop in flight; re-selecting it would
+  // let one click claim to stop something that is already stopping.
+  const visibleStoppable = useMemo(
+    () => visible.filter((run) => run.state !== 'cancelling'),
+    [visible],
+  )
+  const selectedIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const run of visibleStoppable) {
+      if (selected.has(run.session_id)) ids.add(run.session_id)
+    }
+    return ids
+  }, [selected, visibleStoppable])
+  const allVisibleSelected = visibleStoppable.length > 0 && selectedIds.size === visibleStoppable.length
+
+  const toggleSelected = (sessionId: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(sessionId)) next.delete(sessionId)
+      else next.add(sessionId)
+      return next
+    })
+  }
+
+  // Select-all follows the filters: it acts on the rows the admin can see, and
+  // selecting again clears exactly those.
+  const toggleAllVisible = () => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      for (const run of visibleStoppable) {
+        if (allVisibleSelected) next.delete(run.session_id)
+        else next.add(run.session_id)
+      }
+      return next
+    })
+  }
 
   if (!isAdmin) {
     return (
@@ -189,6 +263,22 @@ export function AgentRunsPage() {
   const runCell: React.CSSProperties = { ...cellStyle, padding: '10px 12px' }
 
   const sessionLabel = (run: AgentRun) => run.session_title || `Session ${run.session_id.slice(0, 8)}`
+
+  // The notebook is the one object an admin can jump into to understand what a
+  // run is doing; keep it a real link so it can be middle-clicked or copied,
+  // and fall back to plain text when the run has no notebook.
+  const notebookLink = (run: AgentRun) =>
+    run.notebook_id ? (
+      <Link
+        to={`/notebooks/${run.notebook_id}`}
+        className="agent-run-notebook-link"
+        title={`Open ${run.notebook_title || 'notebook'}`}
+      >
+        {run.notebook_title || 'Untitled notebook'}
+      </Link>
+    ) : (
+      'No notebook'
+    )
   const runningFor = (run: AgentRun) => formatElapsed(now - new Date(run.started_at).getTime())
   const lastActivity = (run: AgentRun) => formatRelativeTime(run.last_activity_at, now)
   const tokenTitle = (run: AgentRun) =>
@@ -294,6 +384,26 @@ export function AgentRunsPage() {
           )}
         </div>
 
+        {selectedIds.size > 0 && (
+          <div style={styles.bulkBar} role="region" aria-label="Selected runs">
+            <span style={styles.bulkCount}>
+              {selectedIds.size} {selectedIds.size === 1 ? 'run' : 'runs'} selected
+            </span>
+            <button
+              type="button"
+              style={styles.bulkStop}
+              onClick={() => setBulkTarget([...selectedIds])}
+              disabled={bulkStop.isPending}
+            >
+              <Square size={10} aria-hidden="true" />
+              Stop {selectedIds.size} selected
+            </button>
+            <button type="button" style={styles.bulkClear} onClick={() => setSelected(new Set())}>
+              Clear selection
+            </button>
+          </div>
+        )}
+
         <div style={{
           ...styles.kpis,
           gridTemplateColumns: isNarrow ? 'repeat(2, minmax(0, 1fr))' : 'repeat(auto-fit, minmax(160px, 1fr))',
@@ -335,6 +445,14 @@ export function AgentRunsPage() {
               <div key={run.run_id} style={styles.card}>
                 <div style={styles.cardTop}>
                   <div style={styles.cardTitleRow}>
+                    <input
+                      type="checkbox"
+                      aria-label={`Select run ${sessionLabel(run)}`}
+                      checked={selectedIds.has(run.session_id)}
+                      disabled={run.state === 'cancelling'}
+                      onChange={() => toggleSelected(run.session_id)}
+                      style={styles.selectBox}
+                    />
                     <span style={styles.state}>
                       <span style={{ ...styles.dot, background: STATE_COLOR[run.state] }} aria-hidden="true" />
                       <span style={{ color: STATE_COLOR[run.state] }}>{STATE_LABEL[run.state]}</span>
@@ -343,7 +461,7 @@ export function AgentRunsPage() {
                   </div>
                   {stopButton(run)}
                 </div>
-                <div style={{ ...styles.sub, marginTop: -4 }}>{run.notebook_title || 'No notebook'}</div>
+                <div style={{ ...styles.sub, marginTop: -4 }}>{notebookLink(run)}</div>
                 <dl style={styles.cardFields}>
                   <div style={styles.cardField}>
                     <dt style={styles.cardLabel}>Agent</dt>
@@ -384,13 +502,34 @@ export function AgentRunsPage() {
 
         {visible.length > 0 && !isNarrow && (
           <StyledTable
-            headers={['State', 'Run', 'Agent', 'User', 'Elapsed', 'Tokens', 'Actions']}
-            colWidths={['9%', '21%', '14%', '19%', '18%', '9%', '10%']}
+            headers={[
+              <input
+                key="select-all"
+                type="checkbox"
+                aria-label={allVisibleSelected ? 'Deselect all visible runs' : 'Select all visible runs'}
+                checked={allVisibleSelected}
+                ref={(el) => { if (el) el.indeterminate = selectedIds.size > 0 && !allVisibleSelected }}
+                onChange={toggleAllVisible}
+                style={styles.selectBox}
+              />,
+              'State', 'Run', 'Agent', 'User', 'Elapsed', 'Tokens', 'Actions',
+            ]}
+            colWidths={['3%', '9%', '20%', '14%', '17%', '16%', '9%', '12%']}
             thStyle={{ padding: '10px 12px' }}
-            headerClassNames={[undefined, undefined, undefined, undefined, undefined, undefined, 'agent-run-actions']}
+            headerClassNames={[undefined, undefined, undefined, undefined, undefined, undefined, undefined, 'agent-run-actions']}
           >
             {visible.map((run) => (
               <tr key={run.run_id} className="agent-run-row" style={rowStyle}>
+                <td style={{ ...runCell, padding: '10px 2px 10px 12px' }}>
+                  <input
+                    type="checkbox"
+                    aria-label={`Select run ${sessionLabel(run)}`}
+                    checked={selectedIds.has(run.session_id)}
+                    disabled={run.state === 'cancelling'}
+                    onChange={() => toggleSelected(run.session_id)}
+                    style={styles.selectBox}
+                  />
+                </td>
                 <td style={runCell}>
                   <span style={styles.state}>
                     <span style={{ ...styles.dot, background: STATE_COLOR[run.state] }} aria-hidden="true" />
@@ -400,7 +539,7 @@ export function AgentRunsPage() {
                 <td style={runCell}>
                   <div style={styles.primary} title={sessionLabel(run)}>{sessionLabel(run)}</div>
                   <div style={styles.sub} title={run.notebook_title || undefined}>
-                    {run.notebook_title || 'No notebook'}
+                    {notebookLink(run)}
                   </div>
                 </td>
                 <td style={runCell}>
@@ -439,6 +578,20 @@ export function AgentRunsPage() {
           onConfirm={() => { if (target) stopRun.mutate(target) }}
           onCancel={() => setTarget(null)}
         />
+
+        <ConfirmDialog
+          open={bulkTarget !== null}
+          title={bulkTarget && bulkTarget.length === 1
+            ? 'Stop this agent run?'
+            : `Stop ${bulkTarget?.length ?? 0} agent runs?`}
+          message={bulkTarget
+            ? `${bulkTarget.length} ${bulkTarget.length === 1 ? 'run' : 'runs'} will stop at the next checkpoint. Every session stays resumable.`
+            : undefined}
+          confirmLabel={bulkTarget && bulkTarget.length > 1 ? `Stop ${bulkTarget.length} runs` : 'Stop'}
+          destructive
+          onConfirm={() => { if (bulkTarget) bulkStop.mutate(bulkTarget) }}
+          onCancel={() => setBulkTarget(null)}
+        />
       </div>
     </AppShell>
   )
@@ -473,6 +626,23 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '6px 10px', borderRadius: 4, border: 'none', background: 'transparent',
     color: 'var(--accent)', cursor: 'pointer', fontSize: 12, fontWeight: 600,
   },
+  bulkBar: {
+    display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap',
+    padding: '8px 12px', marginBottom: 16, borderRadius: 4,
+    border: '1px solid var(--accent)', background: 'var(--accent-light)',
+  },
+  bulkCount: { fontSize: 12, fontWeight: 700, color: 'var(--text-primary)' },
+  bulkStop: {
+    display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+    padding: '5px 12px', borderRadius: 4, border: '1px solid var(--error-full)',
+    background: 'transparent', color: 'var(--error-full)', cursor: 'pointer',
+    fontSize: 12, fontWeight: 600, minHeight: 28,
+  },
+  bulkClear: {
+    padding: '5px 8px', borderRadius: 4, border: 'none', background: 'transparent',
+    color: 'var(--text-secondary)', cursor: 'pointer', fontSize: 12, fontWeight: 600,
+  },
+  selectBox: { margin: 0, cursor: 'pointer' },
   kpis: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12, marginBottom: 20 },
   kpi: { padding: '14px 16px', border: '1px solid var(--border)', borderRadius: 4, background: 'var(--bg-card)' },
   kpiValue: {

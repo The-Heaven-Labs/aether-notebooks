@@ -292,9 +292,13 @@ describe('NewTablesInbox', () => {
     await waitFor(() => expect(grantsCalls).toBeGreaterThanOrEqual(2))
 
     // Matrix grant -> the inbox and the warnings refetch.
-    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'everyone:everyone' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    // Scope to the grants surface: the inbox keeps its own native subject
+    // select on the same page, and its "Everyone" <option> also has role option.
+    const grantsRegion = screen.getByRole('region', { name: 'Table grants' })
+    fireEvent.click(within(grantsRegion).getByLabelText('Subject'))
+    fireEvent.mouseDown(within(grantsRegion).getByRole('option', { name: /Everyone/ }))
+    fireEvent.click(within(grantsRegion).getByLabelText('Database'))
+    fireEvent.click(within(grantsRegion).getByRole('option', { name: 'analytics' }))
     await waitFor(() =>
       expect(screen.getByLabelText('events')).toBeInTheDocument(),
     )

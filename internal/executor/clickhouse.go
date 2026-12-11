@@ -743,15 +743,16 @@ func (c *ClickHouseExecutor) Schema(ctx context.Context) (*SchemaInfo, error) {
 		return nil, fmt.Errorf("schema rows: %w", err)
 	}
 
-	// Fetch table-level comments
-	for _, key := range tableOrder {
-		t := tableMap[key]
-		var tableComment string
-		if err := c.conn.QueryRow(ctx,
-			`SELECT comment FROM system.tables 
-			 WHERE database = $1 AND name = $2`,
-			t.Schema, t.Name).Scan(&tableComment); err == nil {
-			t.Description = tableComment
+	// Table comments come from one catalog read, not one query per table. The
+	// per-table loop this replaces issued a round trip for every table in the
+	// warehouse, which dominated this method's latency on large catalogs.
+	// Comment failures stay non-fatal (they were before): a description is
+	// cosmetic and must not blank an otherwise valid catalog.
+	if comments, err := c.tableComments(ctx); err == nil {
+		for _, key := range tableOrder {
+			if desc, ok := comments[key]; ok {
+				tableMap[key].Description = desc
+			}
 		}
 	}
 
@@ -761,6 +762,32 @@ func (c *ClickHouseExecutor) Schema(ctx context.Context) (*SchemaInfo, error) {
 	}
 
 	return &SchemaInfo{Tables: tables}, nil
+}
+
+// tableComments reads every table comment in one catalog query, keyed the
+// same way Schema() keys its table map ("database.table"). Tables without a
+// comment are omitted rather than stored as empty strings.
+func (c *ClickHouseExecutor) tableComments(ctx context.Context) (map[string]string, error) {
+	rows, err := c.conn.Query(ctx,
+		`SELECT database, name, comment
+		 FROM system.tables
+		 WHERE database NOT IN ('information_schema', 'INFORMATION_SCHEMA')`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	comments := make(map[string]string)
+	for rows.Next() {
+		var db, table, comment string
+		if err := rows.Scan(&db, &table, &comment); err != nil {
+			return nil, err
+		}
+		if comment != "" {
+			comments[db+"."+table] = comment
+		}
+	}
+	return comments, rows.Err()
 }
 
 func (c *ClickHouseExecutor) Databases(ctx context.Context) ([]string, error) {

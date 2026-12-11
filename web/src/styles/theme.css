@@ -594,6 +594,97 @@ input[type="color"] {
   background: transparent;
 }
 
+/* ── Checkboxes and radios ───────────────────────────────────────────────────
+   One system control for every surface. Native boxes and radios render the
+   platform's blue/grey chrome, which belongs to no design system; these carry
+   the accent, the corner from the radius scale, and the app's focus ring. Marks
+   are SVG data URIs and a radial dot because a replaced input cannot reliably
+   host a pseudo-element; each is white on the light accent and ink on the
+   dark one, so it keeps contrast in both themes. The resting border is a 50/50
+   ink/surface mix — the hairline token is too faint to identify a 15px control
+   (WCAG 1.4.11 wants 3:1 for the boundary). */
+input[type="checkbox"],
+input[type="radio"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  flex-shrink: 0;
+  vertical-align: middle;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 50%, var(--bg-input));
+  background-color: var(--bg-input);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 11px 11px;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+input[type="checkbox"] {
+  border-radius: var(--radius-xs);
+}
+
+input[type="radio"] {
+  border-radius: 50%;
+}
+
+input[type="checkbox"]:hover:not(:disabled),
+input[type="radio"]:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+input[type="checkbox"]:checked,
+input[type="checkbox"]:indeterminate,
+input[type="radio"]:checked {
+  border-color: var(--accent);
+  background-color: var(--accent);
+}
+
+input[type="checkbox"]:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23ffffff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.4 8.4l3.1 3.1 6.1-6.2'/%3E%3C/svg%3E");
+}
+
+input[type="checkbox"]:indeterminate {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23ffffff' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M4 8h8'/%3E%3C/svg%3E");
+}
+
+input[type="radio"]:checked {
+  background-image: radial-gradient(circle at 50% 50%, #ffffff 0 3px, transparent 3.4px);
+}
+
+/* The dark accent is a light lilac: ink marks read at ~6:1, white at ~2.5:1. */
+[data-theme="dark"] input[type="checkbox"]:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23111111' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.4 8.4l3.1 3.1 6.1-6.2'/%3E%3C/svg%3E");
+}
+
+[data-theme="dark"] input[type="checkbox"]:indeterminate {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23111111' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M4 8h8'/%3E%3C/svg%3E");
+}
+
+[data-theme="dark"] input[type="radio"]:checked {
+  background-image: radial-gradient(circle at 50% 50%, #111111 0 3px, transparent 3.4px);
+}
+
+input[type="checkbox"]:checked:hover:not(:disabled),
+input[type="checkbox"]:indeterminate:hover:not(:disabled),
+input[type="radio"]:checked:hover:not(:disabled) {
+  border-color: var(--accent-hover);
+  background-color: var(--accent-hover);
+}
+
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+input[type="checkbox"]:disabled,
+input[type="radio"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
 /* Dark mode: light cursor so it's visible on dark background */
 [data-theme="dark"] .cm-editor .cm-cursor,
 [data-theme="dark"] .cm-editor .cm-dropCursor {
@@ -1760,3 +1851,113 @@ input[type="color"] {
 @media (prefers-reduced-motion: reduce) {
   .tour-root, .tour-root * { transition: none !important; }
 }
+
+/* Subject pickers (AccessPicker) and their avatar/label primitives. Live
+   here rather than in one panel so every surface that reuses the picker
+   inherits the same styling. */
+.access-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.access-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  flex-shrink: 0;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+.access-avatar.is-user {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  color: var(--accent);
+}
+.access-avatar.is-pending {
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
+.access-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 4px;
+  flex-shrink: 0;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+.access-icon-btn:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 6%, transparent); }
+.access-icon-btn.access-remove:hover { color: var(--error-full); background: var(--error-light); }
+
+.access-picker {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-card);
+  overflow: hidden;
+}
+.access-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-light);
+  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+}
+.access-picker-search-icon { color: var(--text-muted); flex-shrink: 0; }
+.access-picker-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+.access-picker-search input::placeholder { color: var(--text-muted); }
+.access-picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  max-height: 216px;
+  overflow-y: auto;
+}
+.access-picker-section { padding: 6px 12px 3px; }
+.access-picker-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.access-picker-option.is-focused { background: var(--bg-secondary); }
+.access-picker-option-name {
+  font-size: 13px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.access-picker-option-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-left: auto;
+}
+.access-picker-empty { padding: 10px 12px; font-size: 12px; color: var(--text-muted); }
