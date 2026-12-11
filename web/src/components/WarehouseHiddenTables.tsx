@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { connectorSchemaQueryKey, getConnectorSchema } from '../api/schema'
+import { connectorSchemaNamesQueryKey, connectorSchemaQueryKey, getConnectorSchemaNames } from '../api/schema'
 import {
   updateWarehouse,
   type Warehouse,
@@ -25,9 +25,12 @@ export function WarehouseHiddenTables({ warehouseId, patterns, connectors = [] }
     return provisioner?.id ?? connectors[0]?.id ?? ''
   }, [connectors])
 
+  // Only the hidden-table count is read here, so the names-only catalog is
+  // enough: the full schema would transfer every column of every table just to
+  // learn a number, and this panel is on the same page as the grant picker.
   const { data: schema } = useQuery({
-    queryKey: connectorSchemaQueryKey(sourceConnectorId),
-    queryFn: () => getConnectorSchema(sourceConnectorId),
+    queryKey: connectorSchemaNamesQueryKey(sourceConnectorId),
+    queryFn: () => getConnectorSchemaNames(sourceConnectorId),
     enabled: !!sourceConnectorId,
   })
 
@@ -52,6 +55,9 @@ export function WarehouseHiddenTables({ warehouseId, patterns, connectors = [] }
       qc.invalidateQueries({ queryKey: ['warehouses'] })
       qc.invalidateQueries({ queryKey: ['warehouse-new-tables', warehouseId] })
       for (const connector of connectors) {
+        // Both catalog reads depend on the patterns: the count this panel shows
+        // and any full-schema view (schema browser) a reader may have cached.
+        qc.invalidateQueries({ queryKey: connectorSchemaNamesQueryKey(connector.id) })
         qc.invalidateQueries({ queryKey: connectorSchemaQueryKey(connector.id) })
       }
     },
