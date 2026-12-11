@@ -642,7 +642,7 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '5px 8px', borderRadius: 4, border: 'none', background: 'transparent',
     color: 'var(--text-secondary)', cursor: 'pointer', fontSize: 12, fontWeight: 600,
   },
-  selectBox: { margin: 0, cursor: 'pointer', accentColor: 'var(--accent)' },
+  selectBox: { margin: 0, cursor: 'pointer' },
   kpis: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12, marginBottom: 20 },
   kpi: { padding: '14px 16px', border: '1px solid var(--border)', borderRadius: 4, background: 'var(--bg-card)' },
   kpiValue: {
