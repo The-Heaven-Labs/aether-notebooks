@@ -1760,3 +1760,113 @@ input[type="color"] {
 @media (prefers-reduced-motion: reduce) {
   .tour-root, .tour-root * { transition: none !important; }
 }
+
+/* Subject pickers (AccessPicker) and their avatar/label primitives. Live
+   here rather than in one panel so every surface that reuses the picker
+   inherits the same styling. */
+.access-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.access-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  flex-shrink: 0;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+.access-avatar.is-user {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  color: var(--accent);
+}
+.access-avatar.is-pending {
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
+.access-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 4px;
+  flex-shrink: 0;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+.access-icon-btn:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 6%, transparent); }
+.access-icon-btn.access-remove:hover { color: var(--error-full); background: var(--error-light); }
+
+.access-picker {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-card);
+  overflow: hidden;
+}
+.access-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-light);
+  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+}
+.access-picker-search-icon { color: var(--text-muted); flex-shrink: 0; }
+.access-picker-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+.access-picker-search input::placeholder { color: var(--text-muted); }
+.access-picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  max-height: 216px;
+  overflow-y: auto;
+}
+.access-picker-section { padding: 6px 12px 3px; }
+.access-picker-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.access-picker-option.is-focused { background: var(--bg-secondary); }
+.access-picker-option-name {
+  font-size: 13px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.access-picker-option-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-left: auto;
+}
+.access-picker-empty { padding: 10px 12px; font-size: 12px; color: var(--text-muted); }
