@@ -47,6 +47,21 @@ beforeEach(() => {
   )
 })
 
+function pickSubject(name: string) {
+  fireEvent.click(screen.getByLabelText('Subject'))
+  fireEvent.mouseDown(screen.getByRole('option', { name: new RegExp(name) }))
+}
+
+function pickDatabase(database: string) {
+  fireEvent.click(screen.getByLabelText('Database'))
+  fireEvent.click(screen.getByRole('option', { name: database }))
+}
+
+function pickSchemaSource(connectorId: string) {
+  fireEvent.click(screen.getByLabelText('Schema source'))
+  fireEvent.click(screen.getByRole('option', { name: connectorId === 'c-2' ? 'CH RO' : 'CH RW' }))
+}
+
 describe('WarehouseTableGrants', () => {
   test('renders grant rows grouped by subject with table chips', async () => {
     renderGrants()
@@ -61,12 +76,14 @@ describe('WarehouseTableGrants', () => {
   test('subject picker offers users, groups, and Everyone', async () => {
     renderGrants()
     await screen.findAllByText('Data Team')
-    const picker = screen.getByLabelText('Subject')
-    expect(picker).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: 'Bob Editor' })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: 'Data Team' })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: 'CSIRT' })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: 'Everyone' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Subject')).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText('Subject'))
+    // Options live behind the picker now, and each carries its secondary hint
+    // (an email or a member count) in its accessible name.
+    expect(screen.getByRole('option', { name: /Bob Editor/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /Data Team/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /Security Team/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /Everyone/ })).toBeInTheDocument()
   })
 
   test('states grants are not enforced while table permissions are disabled', async () => {
@@ -99,7 +116,7 @@ describe('WarehouseTableGrants', () => {
         return HttpResponse.json(
           {
             id: 'gr-new', org_id: 'org-1', warehouse_id: 'wh-1',
-            subject_type: 'group', subject_id: 'g-2', subject_name: 'CSIRT',
+            subject_type: 'group', subject_id: 'g-2', subject_name: 'Security Team',
             database: 'analytics', table: 'users', created_by: 'user-1',
             created_at: '2026-01-01T00:00:00Z',
           },
@@ -111,9 +128,8 @@ describe('WarehouseTableGrants', () => {
     await screen.findAllByText('Data Team')
     expect(grantsCalls).toBe(1)
 
-    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'group:g-2' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickSubject('Security Team')
+    pickDatabase('analytics')
     await waitFor(() =>
       expect(screen.getByLabelText('users')).toBeInTheDocument(),
     )
@@ -135,9 +151,8 @@ describe('WarehouseTableGrants', () => {
     renderGrants()
     await screen.findAllByText('Data Team')
 
-    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'group:g-1' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickSubject('Data Team')
+    pickDatabase('analytics')
     await waitFor(() => expect(screen.getByLabelText('events')).toBeInTheDocument())
 
     expect(screen.getByLabelText('events')).toBeChecked()
@@ -169,9 +184,8 @@ describe('WarehouseTableGrants', () => {
     renderGrants()
     await screen.findAllByText('Data Team')
 
-    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'everyone:everyone' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickSubject('Everyone')
+    pickDatabase('analytics')
     await waitFor(() => expect(screen.getByLabelText('events')).toBeInTheDocument())
 
     fireEvent.click(screen.getByLabelText('events'))
@@ -188,9 +202,8 @@ describe('WarehouseTableGrants', () => {
     renderGrants()
     await screen.findAllByText('Data Team')
 
-    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'everyone:everyone' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickSubject('Everyone')
+    pickDatabase('analytics')
     await waitFor(() => expect(screen.getByLabelText('events')).toBeInTheDocument())
 
     fireEvent.click(screen.getByText('Select all'))
@@ -205,9 +218,8 @@ describe('WarehouseTableGrants', () => {
     renderGrants()
     await screen.findAllByText('Data Team')
 
-    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'everyone:everyone' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickSubject('Everyone')
+    pickDatabase('analytics')
     await waitFor(() => expect(screen.getByLabelText('events')).toBeInTheDocument())
 
     fireEvent.change(screen.getByLabelText('Filter tables'), { target: { value: 'user' } })
@@ -221,7 +233,7 @@ describe('WarehouseTableGrants', () => {
         HttpResponse.json(
           {
             id: 'gr-new', org_id: 'org-1', warehouse_id: 'wh-1',
-            subject_type: 'group', subject_id: 'g-2', subject_name: 'CSIRT',
+            subject_type: 'group', subject_id: 'g-2', subject_name: 'Security Team',
             database: 'analytics', table: 'events', created_by: 'user-1',
             created_at: '2026-01-01T00:00:00Z', warning: 'no_service_access',
           },
@@ -232,9 +244,8 @@ describe('WarehouseTableGrants', () => {
     renderGrants()
     await screen.findAllByText('Data Team')
 
-    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'group:g-2' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickSubject('Security Team')
+    pickDatabase('analytics')
     await waitFor(() =>
       expect(screen.getByLabelText('events')).toBeInTheDocument(),
     )
@@ -256,7 +267,7 @@ describe('WarehouseTableGrants', () => {
           {
             id: `gr-${posts}`, org_id: 'org-1', warehouse_id: 'wh-1',
             subject_type: body.subject_type, subject_id: body.subject_id,
-            subject_name: 'CSIRT', database: body.database, table: body.table,
+            subject_name: 'Security Team', database: body.database, table: body.table,
             created_by: 'user-1', created_at: '2026-01-01T00:00:00Z',
             warning: posts === 1 ? 'no_service_access' : undefined,
           },
@@ -267,9 +278,8 @@ describe('WarehouseTableGrants', () => {
     renderGrants()
     await screen.findAllByText('Data Team')
 
-    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'group:g-2' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickSubject('Security Team')
+    pickDatabase('analytics')
     await waitFor(() =>
       expect(screen.getByLabelText('events')).toBeInTheDocument(),
     )
@@ -293,7 +303,7 @@ describe('WarehouseTableGrants', () => {
           id: 'gr-warned', org_id: 'org-1', warehouse_id: 'wh-1',
           subject_type: body.subject_type as WarehouseGrant['subject_type'],
           subject_id: body.subject_id as string,
-          subject_name: 'CSIRT', database: body.database as string, table: body.table as string,
+          subject_name: 'Security Team', database: body.database as string, table: body.table as string,
           created_by: 'user-1', created_at: '2026-01-01T00:00:00Z',
         }
         currentGrants = [grant]
@@ -310,9 +320,8 @@ describe('WarehouseTableGrants', () => {
     renderGrants()
     await screen.findByText('No table grants yet.')
 
-    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'group:g-2' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickSubject('Security Team')
+    pickDatabase('analytics')
     await waitFor(() =>
       expect(screen.getByLabelText('events')).toBeInTheDocument(),
     )
@@ -354,8 +363,8 @@ describe('WarehouseTableGrants', () => {
     await screen.findAllByText('Data Team')
 
     // The schema-source picker only exists while several connectors are linked.
-    fireEvent.change(screen.getByLabelText('Schema source'), { target: { value: 'c-2' } })
-    expect(screen.getByLabelText('Schema source')).toHaveValue('c-2')
+    pickSchemaSource('c-2')
+    expect(screen.getByLabelText('Schema source')).toHaveTextContent('CH RO')
 
     rerender(<WarehouseTableGrants warehouseId="wh-1" connectors={[CONNECTORS[0]]} />)
 
@@ -389,9 +398,8 @@ describe('WarehouseTableGrants', () => {
     renderGrants()
     await screen.findAllByText('Data Team')
 
-    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'everyone:everyone' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickSubject('Everyone')
+    pickDatabase('analytics')
     await waitFor(() =>
       expect(screen.getByLabelText('users')).toBeInTheDocument(),
     )
@@ -418,12 +426,17 @@ describe('WarehouseTableGrants', () => {
     expect(await screen.findByText('1 table hidden by patterns')).toBeInTheDocument()
   })
 
-  test('refetches the connector schema after a grant change', async () => {
+  test('does not refetch the connector catalog after a grant change', async () => {
     let schemaCalls = 0
+    let grantsCalls = 0
     server.use(
       http.get('/api/v1/connectors/c-1/schema', () => {
         schemaCalls++
         return HttpResponse.json(SCHEMA)
+      }),
+      http.get('/api/v1/warehouses/wh-1/grants', () => {
+        grantsCalls++
+        return HttpResponse.json(GRANTS)
       }),
       http.post('/api/v1/warehouses/wh-1/grants', () =>
         HttpResponse.json({ ...GRANTS[0], id: 'gr-new' }, { status: 201 }),
@@ -432,17 +445,20 @@ describe('WarehouseTableGrants', () => {
     renderGrants()
     await screen.findAllByText('Data Team')
     await waitFor(() => expect(schemaCalls).toBe(1))
+    expect(grantsCalls).toBe(1)
 
-    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'everyone:everyone' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickSubject('Everyone')
+    pickDatabase('analytics')
     await waitFor(() => expect(screen.getByLabelText('users')).toBeInTheDocument())
     fireEvent.click(screen.getByLabelText('users'))
     fireEvent.click(screen.getByText('Add grant'))
 
-    // The schema response depends on grants (hidden-table protection and the
-    // per-user filter), so a grant change must refresh it.
-    await waitFor(() => expect(schemaCalls).toBeGreaterThanOrEqual(2))
+    // A grant changes the "already granted" state, not the object list. The
+    // catalog is cached server-side, and re-reading it on every grant is
+    // exactly the cost this panel must not pay (a full catalog read costs
+    // seconds per call on a large warehouse).
+    await waitFor(() => expect(grantsCalls).toBeGreaterThanOrEqual(2))
+    expect(schemaCalls).toBe(1)
   })
 })
 
@@ -468,8 +484,7 @@ describe('pending grants', () => {
     await screen.findAllByText('Data Team')
 
     fireEvent.change(screen.getByLabelText('Pending email'), { target: { value: 'Future@Example.COM' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickDatabase('analytics')
     await waitFor(() => expect(screen.getByLabelText('users')).toBeInTheDocument())
     fireEvent.click(screen.getByLabelText('users'))
     fireEvent.click(screen.getByText('Add grant for future@example.com'))
@@ -511,16 +526,14 @@ describe('pending grants', () => {
     renderGrants()
     await screen.findAllByText('Data Team')
 
-    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'group:g-1' } })
+    pickSubject('Data Team')
     fireEvent.change(screen.getByLabelText('Pending email'), { target: { value: 'Future@Example.com' } })
 
     const select = screen.getByLabelText('Subject')
     expect(select).toBeDisabled()
     expect(select).toHaveAttribute('title', 'Granting to future@example.com')
     expect(screen.getByText('Granting to future@example.com')).toBeInTheDocument()
-
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickDatabase('analytics')
     await waitFor(() => expect(screen.getByLabelText('users')).toBeInTheDocument())
     fireEvent.click(screen.getByLabelText('users'))
     fireEvent.click(screen.getByText('Add grant for future@example.com'))
@@ -539,9 +552,8 @@ describe('pending grants', () => {
     renderGrants()
     await screen.findAllByText('Data Team')
 
-    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'group:g-2' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickSubject('Security Team')
+    pickDatabase('analytics')
     await waitFor(() => expect(screen.getByLabelText('users')).toBeInTheDocument())
     fireEvent.click(screen.getByLabelText('users'))
     expect(screen.getByText('1 selected')).toBeInTheDocument()
@@ -554,9 +566,8 @@ describe('pending grants', () => {
     renderGrants()
     await screen.findAllByText('Data Team')
 
-    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'group:g-2' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickSubject('Security Team')
+    pickDatabase('analytics')
     await waitFor(() => expect(screen.getByLabelText('users')).toBeInTheDocument())
     fireEvent.click(screen.getByLabelText('users'))
 
@@ -575,8 +586,7 @@ describe('pending grants', () => {
     await screen.findAllByText('Data Team')
 
     fireEvent.change(screen.getByLabelText('Pending email'), { target: { value: 'future@example.com' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickDatabase('analytics')
     await waitFor(() => expect(screen.getByLabelText('users')).toBeInTheDocument())
     fireEvent.click(screen.getByLabelText('users'))
     expect(screen.getByText('1 selected')).toBeInTheDocument()
@@ -597,8 +607,7 @@ describe('pending grants', () => {
     await screen.findAllByText('Data Team')
 
     fireEvent.change(screen.getByLabelText('Pending email'), { target: { value: 'future@example.com' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickDatabase('analytics')
     await waitFor(() => expect(screen.getByLabelText('users')).toBeInTheDocument())
     fireEvent.click(screen.getByLabelText('users'))
     fireEvent.click(screen.getByText('Add grant for future@example.com'))
@@ -616,9 +625,8 @@ describe('pending grants', () => {
     renderGrants()
     await screen.findByText('future@example.com')
 
-    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'user:user-2' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickSubject('Bob Editor')
+    pickDatabase('analytics')
     await waitFor(() => expect(screen.getByLabelText('users')).toBeInTheDocument())
 
     expect(screen.getByLabelText('users')).not.toBeDisabled()
@@ -644,8 +652,7 @@ describe('pending grants', () => {
     await screen.findAllByText('Data Team')
 
     fireEvent.change(screen.getByLabelText('Pending email'), { target: { value: 'bob@test.com' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    pickDatabase('analytics')
     await waitFor(() => expect(screen.getByLabelText('users')).toBeInTheDocument())
     fireEvent.click(screen.getByLabelText('users'))
     fireEvent.click(screen.getByText('Add grant for bob@test.com'))

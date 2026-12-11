@@ -2,7 +2,7 @@ import { useId, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
-import { connectorSchemaQueryKey, getConnectorSchema } from '../api/schema'
+import { connectorSchemaNamesQueryKey, getConnectorSchemaNames } from '../api/schema'
 import {
   createGrant,
   deleteGrant,
@@ -12,7 +12,9 @@ import {
   type WarehouseGrantCreateResult,
   type WarehouseSubjectType,
 } from '../api/warehouses'
+import { AccessPicker, type AccessPickerOption } from './AccessPicker'
 import { ErrorBanner } from './ErrorBanner'
+import { SearchSelect } from './SearchSelect'
 import { StyledTable, rowStyle, cellStyle } from './StyledTable'
 import { useWarehouseTablePermissions } from '../hooks/useWarehouseTablePermissions'
 import { groupLabel } from '../utils/groupLabel'
@@ -64,6 +66,9 @@ export function WarehouseTableGrants({ warehouseId, connectors = [] }: Props) {
   const [checkedTables, setCheckedTables] = useState<Set<string>>(new Set())
   const [warnings, setWarnings] = useState<Record<string, boolean>>({})
   const [error, setError] = useState<string | null>(null)
+  // The subject chooser opens on demand: the picker is a full listbox, so
+  // keeping it collapsed preserves the add form's compact grid.
+  const [subjectPickerOpen, setSubjectPickerOpen] = useState(false)
 
   const { data: grants = [], isLoading, isError } = useQuery({
     queryKey: ['warehouse-grants', warehouseId],
@@ -114,9 +119,12 @@ export function WarehouseTableGrants({ warehouseId, connectors = [] }: Props) {
     if (!selectionLinked) setConnectorId('')
   }
 
+  // Names only: the picker offers databases and tables, and the full catalog's
+  // per-column payload is what makes opening this panel slow on a large
+  // warehouse. The server caches the underlying catalog, so repeats are cheap.
   const { data: schema, isLoading: schemaLoading } = useQuery({
-    queryKey: connectorSchemaQueryKey(activeConnectorId),
-    queryFn: () => getConnectorSchema(activeConnectorId),
+    queryKey: connectorSchemaNamesQueryKey(activeConnectorId),
+    queryFn: () => getConnectorSchemaNames(activeConnectorId),
     enabled: !!activeConnectorId,
   })
 
@@ -208,6 +216,50 @@ export function WarehouseTableGrants({ warehouseId, connectors = [] }: Props) {
     return map
   }, [groups])
 
+  // The subject picker reuses the sharing surface's component: sections,
+  // avatars, substring search, keyboard navigation, and "add by email" for a
+  // pending user all come with it. A native select with hundreds of options
+  // only offered fragile prefix type-ahead.
+  const subjectOptions = useMemo<AccessPickerOption[]>(() => {
+    const options: AccessPickerOption[] = []
+    for (const m of members) {
+      options.push({
+        key: subjectKey('user', m.user_id),
+        kind: 'user',
+        name: m.name || m.email,
+        secondary: m.email,
+        section: 'People',
+      })
+    }
+    for (const g of groups) {
+      if (/^everyone$/i.test(g.name)) continue
+      options.push({
+        key: subjectKey('group', g.id),
+        kind: 'group',
+        name: groupLabel(g),
+        secondary: `${g.member_count} ${g.member_count === 1 ? 'member' : 'members'}`,
+        section: 'Groups',
+      })
+    }
+    options.push({
+      key: subjectKey('everyone', 'everyone'),
+      kind: 'org_role',
+      name: 'Everyone',
+      secondary: 'All organization members',
+      section: 'Organization',
+    })
+    return options
+  }, [members, groups])
+
+  // Emails that already resolve to a person must not be offered as a staged
+  // pending grant; the picker filters them out of its "add by email" action.
+  const knownEmails = useMemo(
+    () => new Set(members.map((m) => m.email.trim().toLowerCase())),
+    [members],
+  )
+
+  const selectedSubject = parseSubjectKey(subjectSelection)
+
   function subjectLabel(
     subjectType: WarehouseSubjectType,
     subjectId: string,
@@ -262,10 +314,11 @@ export function WarehouseTableGrants({ warehouseId, connectors = [] }: Props) {
     qc.invalidateQueries({ queryKey: ['warehouse-validation', warehouseId] })
     qc.invalidateQueries({ queryKey: ['warehouses'] })
     qc.invalidateQueries({ queryKey: ['warehouse', warehouseId] })
-    // The schema response depends on grants: granted tables stay visible when
-    // they match hidden patterns, and non-admins get the per-user filter. A
-    // grant change must refresh every connector-schema query.
-    qc.invalidateQueries({ queryKey: ['connector-schema'] })
+    // The object list itself does not change when a grant is added: the
+    // picker's "already granted" state comes from this grants query. Only the
+    // hidden-table count can go stale (a newly granted table stops counting as
+    // hidden), and refetching a catalog per grant is exactly the cost this
+    // panel must not pay. Readers of the full schema keep their own cache.
   }
 
   const clearWarning = (key: string) => {
@@ -454,34 +507,33 @@ export function WarehouseTableGrants({ warehouseId, connectors = [] }: Props) {
       <div style={styles.addForm}>
         <label style={styles.field}>
           <span style={styles.fieldLabel}>Subject</span>
-          <select
-            aria-label="Subject"
-            aria-describedby={pendingCandidate ? pendingRecipientHintId : undefined}
-            style={styles.input}
-            value={subjectSelection}
-            disabled={!!pendingCandidate}
-            title={pendingCandidate ? `Granting to ${pendingCandidate.subjectId}` : undefined}
-            onChange={(e) => setSubjectSelection(e.target.value)}
-          >
-            <option value="">Select subject…</option>
-            <optgroup label="Users">
-              {members.map((m) => (
-                <option key={m.user_id} value={subjectKey('user', m.user_id)}>
-                  {m.name || m.email}
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label="Groups">
-              {groups
-                .filter((g) => !/^everyone$/i.test(g.name))
-                .map((g) => (
-                  <option key={g.id} value={subjectKey('group', g.id)}>
-                    {groupLabel(g)}
-                  </option>
-                ))}
-            </optgroup>
-            <option value={subjectKey('everyone', 'everyone')}>Everyone</option>
-          </select>
+          {subjectPickerOpen && !pendingCandidate ? (
+            <AccessPicker
+              options={subjectOptions}
+              knownEmails={knownEmails}
+              onPick={(option) => {
+                setSubjectSelection(option.key)
+                setSubjectPickerOpen(false)
+              }}
+              onCancel={() => setSubjectPickerOpen(false)}
+            />
+          ) : (
+            <button
+              type="button"
+              aria-label="Subject"
+              aria-describedby={pendingCandidate ? pendingRecipientHintId : undefined}
+              style={{ ...styles.input, textAlign: 'left', cursor: pendingCandidate ? 'not-allowed' : 'pointer' }}
+              disabled={!!pendingCandidate}
+              title={pendingCandidate ? `Granting to ${pendingCandidate.subjectId}` : undefined}
+              onClick={() => setSubjectPickerOpen(true)}
+            >
+              {pendingCandidate
+                ? pendingCandidate.subjectId
+                : selectedSubject
+                  ? subjectLabel(selectedSubject.subjectType, selectedSubject.subjectId)
+                  : 'Select subject…'}
+            </button>
+          )}
           {pendingCandidate && (
             <span id={pendingRecipientHintId} role="status" style={styles.recipientHint}>
               Granting to {pendingCandidate.subjectId}
@@ -506,40 +558,30 @@ export function WarehouseTableGrants({ warehouseId, connectors = [] }: Props) {
         {connectors.length > 1 && (
           <label style={styles.field}>
             <span style={styles.fieldLabel}>Schema source</span>
-            <select
-              aria-label="Schema source"
-              style={styles.input}
+            <SearchSelect
+              ariaLabel="Schema source"
+              options={connectors.map((c) => ({ value: c.id, label: c.name }))}
               value={activeConnectorId}
-              onChange={(e) => {
-                setConnectorId(e.target.value)
+              onChange={(id) => {
+                setConnectorId(id)
                 setDatabase('')
               }}
-            >
-              {connectors.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+              placeholder="Schema source…"
+            />
           </label>
         )}
 
         <label style={styles.field}>
           <span style={styles.fieldLabel}>Database</span>
-          <select
-            aria-label="Database"
-            style={styles.input}
+          <SearchSelect
+            ariaLabel="Database"
+            options={databases.map((db) => ({ value: db, label: db }))}
             value={database}
-            disabled={!activeConnectorId || schemaLoading}
-            onChange={(e) => setDatabase(e.target.value)}
-          >
-            <option value="">{schemaLoading ? 'Loading…' : 'Database…'}</option>
-            {databases.map((db) => (
-              <option key={db} value={db}>
-                {db}
-              </option>
-            ))}
-          </select>
+            onChange={setDatabase}
+            placeholder="Database…"
+            loading={!!activeConnectorId && schemaLoading}
+            disabled={!activeConnectorId}
+          />
         </label>
 
         <button

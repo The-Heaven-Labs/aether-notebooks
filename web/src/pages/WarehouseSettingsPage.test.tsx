@@ -318,9 +318,11 @@ describe('WarehouseSettingsPage', () => {
     await screen.findByText('Table grants')
     expect(listCalls).toBe(1)
 
-    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'everyone:everyone' } })
-    await screen.findByRole('option', { name: 'analytics' })
-    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'analytics' } })
+    // Subject and database are searchable pickers now, not native selects.
+    fireEvent.click(screen.getByLabelText('Subject'))
+    fireEvent.mouseDown(screen.getByRole('option', { name: /Everyone/ }))
+    fireEvent.click(screen.getByLabelText('Database'))
+    fireEvent.click(screen.getByRole('option', { name: 'analytics' }))
     await waitFor(() =>
       expect(screen.getByLabelText('events')).toBeInTheDocument(),
     )
