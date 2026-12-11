@@ -21,7 +21,7 @@ describe('View groups', () => {
   test('shows all org groups', async () => {
     renderWithProviders(<GroupsPage />)
     expect(await screen.findByText('Data Team')).toBeInTheDocument()
-    expect(await screen.findByText('CSIRT')).toBeInTheDocument()
+    expect(await screen.findByText('Security Team')).toBeInTheDocument()
   })
 
   test('shows member count per group', async () => {
@@ -93,8 +93,8 @@ describe('Add member', () => {
 
   test('expanding a group with no members shows "No members" message', async () => {
     renderWithProviders(<GroupsPage />)
-    await screen.findByText('CSIRT')
-    fireEvent.click(screen.getByText('CSIRT'))
+    await screen.findByText('Security Team')
+    fireEvent.click(screen.getByText('Security Team'))
     expect(await screen.findByText('No members in this group.')).toBeInTheDocument()
   })
 
@@ -108,8 +108,8 @@ describe('Add member', () => {
       })
     )
     renderWithProviders(<GroupsPage />)
-    await screen.findByText('CSIRT')
-    fireEvent.click(screen.getByText('CSIRT'))
+    await screen.findByText('Security Team')
+    fireEvent.click(screen.getByText('Security Team'))
     await screen.findByText('No members in this group.')
 
     // Open MemberDropdown and select Bob Editor (user-2)
@@ -126,8 +126,8 @@ describe('Add member', () => {
       )
     )
     renderWithProviders(<GroupsPage />)
-    await screen.findByText('CSIRT')
-    fireEvent.click(screen.getByText('CSIRT'))
+    await screen.findByText('Security Team')
+    fireEvent.click(screen.getByText('Security Team'))
     await screen.findByText('No members in this group.')
 
     // Open MemberDropdown and select Bob Editor (user-2)
@@ -232,8 +232,8 @@ describe('Pending members', () => {
       }),
     )
     renderWithProviders(<GroupsPage />)
-    await screen.findByText('CSIRT')
-    fireEvent.click(screen.getByText('CSIRT'))
+    await screen.findByText('Security Team')
+    fireEvent.click(screen.getByText('Security Team'))
     await screen.findByText('No members in this group.')
 
     fireEvent.click(screen.getByText('Add member…'))
@@ -255,8 +255,8 @@ describe('Pending members', () => {
       }),
     )
     renderWithProviders(<GroupsPage />)
-    await screen.findByText('CSIRT')
-    fireEvent.click(screen.getByText('CSIRT'))
+    await screen.findByText('Security Team')
+    fireEvent.click(screen.getByText('Security Team'))
     await screen.findByText('No members in this group.')
 
     fireEvent.click(screen.getByText('Paste emails'))
@@ -320,14 +320,14 @@ describe('Display names', () => {
       http.get('/api/v1/groups', () => HttpResponse.json([
         { id: 'g-1', org_id: 'org-1', name: 'aether-analysts',
           display_name: 'Data Analysts', member_count: 1, created_at: '2026-01-01T00:00:00Z' },
-        { id: 'g-2', org_id: 'org-1', name: 'CSIRT',
+        { id: 'g-2', org_id: 'org-1', name: 'Security Team',
           display_name: null, member_count: 0, created_at: '2026-01-01T00:00:00Z' },
       ])),
     )
     renderWithProviders(<GroupsPage />)
     const label = await screen.findByText('Data Analysts')
     expect(label).toHaveAttribute('title', 'aether-analysts')
-    expect(screen.getByText('CSIRT')).toBeInTheDocument()
+    expect(screen.getByText('Security Team')).toBeInTheDocument()
     expect(screen.queryByText('aether-analysts')).toBeNull()
   })
 
@@ -357,7 +357,7 @@ describe('Display names', () => {
       http.get('/api/v1/groups', () => HttpResponse.json([
         { id: 'g-1', org_id: 'org-1', name: 'Data Team',
           display_name: 'Core Data', member_count: 1, created_at: '2026-01-01T00:00:00Z' },
-        { id: 'g-2', org_id: 'org-1', name: 'CSIRT',
+        { id: 'g-2', org_id: 'org-1', name: 'Security Team',
           display_name: null, member_count: 0, created_at: '2026-01-01T00:00:00Z' },
       ])),
       http.put('/api/v1/groups/g-1', async ({ request }) => {
